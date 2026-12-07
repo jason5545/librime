@@ -144,7 +144,9 @@ static void rime_levers_schema_list_destroy(RimeSchemaList* list) {
 static Bool rime_levers_select_schemas(RimeSwitcherSettings* settings,
                                        const char* schema_id_list[],
                                        int count) {
-  SwitcherSettings::Selection selection(schema_id_list, schema_id_list + count);
+  SwitcherSettings::Selection selection;
+  if (count > 0)
+    selection.assign(schema_id_list, schema_id_list + count);
   return Bool(as_switcher(settings)->Select(selection));
 }
 

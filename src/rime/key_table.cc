@@ -1075,14 +1075,19 @@ struct KeyEntry {
   const char* name;
 };
 
+// ASCII only: std::tolower follows the C locale of the host application.
+char AsciiLower(char c) {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
 std::string LowerVariant(const char* name) {
   std::string s(name);
   auto sep = s.find('_');
   if (sep != std::string::npos) {
     for (size_t i = sep + 1; i < s.size(); ++i)
-      s[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(s[i])));
+      s[i] = AsciiLower(s[i]);
   } else if (!s.empty()) {
-    s[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(s[0])));
+    s[0] = AsciiLower(s[0]);
   }
   return s;
 }
@@ -1123,7 +1128,9 @@ struct KeyTable {
 };
 
 const std::vector<KeyEntry>& Keys() {
-  static const KeyTable table;
+  // never destroyed: RimeGetKeyName hands out pointers into the table, and
+  // other threads may still be looking keys up while the process exits.
+  static const KeyTable& table = *new KeyTable;
   return table.keys;
 }
 

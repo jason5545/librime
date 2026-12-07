@@ -36,33 +36,24 @@ static Navigator::ActionDef navigation_actions[] = {
 
 Navigator::Navigator(const Ticket& ticket)
     : Processor(ticket), KeyBindingProcessor(navigation_actions) {
-  // default key bindings
-  {
-    auto& keymap = get_keymap(Horizontal);
-    keymap.Bind({XK_Left, 0}, &Navigator::Rewind);
-    keymap.Bind({XK_Left, kControlMask}, &Navigator::LeftBySyllable);
-    keymap.Bind({XK_KP_Left, 0}, &Navigator::LeftByChar);
-    keymap.Bind({XK_Right, 0}, &Navigator::Forward);
-    keymap.Bind({XK_Right, kControlMask}, &Navigator::RightBySyllable);
-    keymap.Bind({XK_KP_Right, 0}, &Navigator::RightByChar);
+  // default key bindings: Left/Right move the caret in horizontal text,
+  // Up/Down in vertical text; the keypad twins move by character.
+  auto bind = [this](int orientation, int backward, int forward) {
+    const int keypad = XK_KP_Home - XK_Home;
+    auto& keymap = get_keymap(orientation);
+    keymap.Bind({backward, 0}, &Navigator::Rewind);
+    keymap.Bind({backward, kControlMask}, &Navigator::LeftBySyllable);
+    keymap.Bind({backward + keypad, 0}, &Navigator::LeftByChar);
+    keymap.Bind({forward, 0}, &Navigator::Forward);
+    keymap.Bind({forward, kControlMask}, &Navigator::RightBySyllable);
+    keymap.Bind({forward + keypad, 0}, &Navigator::RightByChar);
     keymap.Bind({XK_Home, 0}, &Navigator::Home);
     keymap.Bind({XK_KP_Home, 0}, &Navigator::Home);
     keymap.Bind({XK_End, 0}, &Navigator::End);
     keymap.Bind({XK_KP_End, 0}, &Navigator::End);
-  }
-  {
-    auto& keymap = get_keymap(Vertical);
-    keymap.Bind({XK_Up, 0}, &Navigator::Rewind);
-    keymap.Bind({XK_Up, kControlMask}, &Navigator::LeftBySyllable);
-    keymap.Bind({XK_KP_Up, 0}, &Navigator::LeftByChar);
-    keymap.Bind({XK_Down, 0}, &Navigator::Forward);
-    keymap.Bind({XK_Down, kControlMask}, &Navigator::RightBySyllable);
-    keymap.Bind({XK_KP_Down, 0}, &Navigator::RightByChar);
-    keymap.Bind({XK_Home, 0}, &Navigator::Home);
-    keymap.Bind({XK_KP_Home, 0}, &Navigator::Home);
-    keymap.Bind({XK_End, 0}, &Navigator::End);
-    keymap.Bind({XK_KP_End, 0}, &Navigator::End);
-  }
+  };
+  bind(Horizontal, XK_Left, XK_Right);
+  bind(Vertical, XK_Up, XK_Down);
 
   Config* config = engine_->schema()->config();
   LoadConfig(config, "navigator", Horizontal);

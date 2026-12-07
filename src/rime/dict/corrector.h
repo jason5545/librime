@@ -89,15 +89,13 @@ class Corrector : public Class<Corrector, const Ticket&> {
   }
   // 蓬萊：容錯結果帶分數（Correction::score）、簡拼也能容錯
   virtual bool Scored() const { return false; }
-  virtual bool CorrectsAbbreviations() const { return false; }
   // closed：這個拼法是照打的聲調鍵結尾（沒打聲調的完整音節在方案裡也算簡拼）
   virtual bool AbbreviationAllows(unsigned ops, bool closed) const { return false; }
   // 蓬萊：照打的那段本身就是完整音節時，容錯再加的 log 分數（照打合法時多半就是要它）
   virtual double ValidPenalty() const { return 0.0; }
-  virtual bool ValidSuggest() const { return false; }
   // 蓬萊：照打合法時，這組錯（ops）的扣分、是不是只當建議。觸控給了按下去的位置時另外算（PenglaiKeyCorrector）
   virtual double ValidPenaltyFor(unsigned ops) const { return ValidPenalty(); }
-  virtual bool ValidSuggestFor(unsigned ops) const { return ValidSuggest(); }
+  virtual bool ValidSuggestFor(unsigned ops) const { return false; }
   virtual bool ClosedType() const { return false; }
   virtual bool ValidFirst() const { return false; }
   // 蓬萊：只修打了聲調的音節（例外是沒打聲調的模糊音，見 PenglaiKeyCorrector::Options::fuzzy_untoned）
@@ -214,7 +212,6 @@ class RIME_DLL PenglaiKeyCorrector : public Corrector {
                     size_t begin,
                     corrector::Corrections* results) override;
   bool Scored() const override { return true; }
-  bool ValidSuggest() const override { return options_.valid_suggest; }
   bool ClosedType() const override { return options_.closed_type; }
   bool ValidFirst() const override { return options_.valid_first; }
   bool RequiresTone() const override { return options_.require_tone; }
@@ -222,25 +219,12 @@ class RIME_DLL PenglaiKeyCorrector : public Corrector {
   bool IsAbbreviationSwap(unsigned ops) const override {
     return TouchAbbreviation(ops) || LoneFinal(ops);
   }
-  double ValidPenalty() const override {
-    if (options_.valid <= 0)
-      return -std::numeric_limits<double>::infinity();  // 照打合法時不修
-    return options_.valid < 1 ? std::log(options_.valid) : 0.0;
-  }
+  double ValidPenalty() const override { return LogPenalty(options_.valid); }
   double ValidPenaltyFor(unsigned ops) const override {
-    if (ops & kOpTouch)
-      return options_.touch_valid > 0 && options_.touch_valid < 1
-                 ? std::log(options_.touch_valid)
-                 : (options_.touch_valid <= 0
-                        ? -std::numeric_limits<double>::infinity()
-                        : 0.0);
-    return ValidPenalty();
+    return LogPenalty((ops & kOpTouch) ? options_.touch_valid : options_.valid);
   }
   bool ValidSuggestFor(unsigned ops) const override {
     return (ops & kOpTouch) ? false : options_.valid_suggest;
-  }
-  bool CorrectsAbbreviations() const override {
-    return options_.abbreviations != "none";
   }
   // 這組錯能不能用在簡拼上。沒打聲調、只換了模糊音的（fuzzy_untoned，ScoredSearch 只在拼法有韻母或介音時給）照收
   bool AbbreviationAllows(unsigned ops, bool closed) const override {
@@ -257,6 +241,12 @@ class RIME_DLL PenglaiKeyCorrector : public Corrector {
   }
 
  private:
+  // 設定的機率換成 log 分數：0 以下是照打合法時不修（負無限大），1 以上不扣
+  static double LogPenalty(double p) {
+    return p <= 0   ? -std::numeric_limits<double>::infinity()
+           : p < 1 ? std::log(p)
+                   : 0.0;
+  }
   // 觸控的簡拼（touch_abbreviations）：只有照觸控換鍵，沒有別的錯
   bool TouchAbbreviation(unsigned ops) const {
     return options_.touch_abbreviations && !TouchScope::FullStyle() &&

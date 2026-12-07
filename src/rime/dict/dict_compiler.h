@@ -17,7 +17,6 @@ class Prism;
 class Table;
 class ReverseDb;
 class DictSettings;
-class EditDistanceCorrector;
 class EntryCollector;
 class Vocabulary;
 class ResourceResolver;
@@ -58,7 +57,6 @@ class DictCompiler {
   const string& dict_name_;
   const vector<string>& packs_;
   an<Prism> prism_;
-  an<EditDistanceCorrector> correction_;
   vector<of<Table>> tables_;
   int options_ = 0;
   the<ResourceResolver> source_resolver_;

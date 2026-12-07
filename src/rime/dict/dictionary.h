@@ -58,7 +58,6 @@ using DictEntryCollector = map<size_t, DictEntryIterator>;
 
 class Config;
 class Schema;
-class EditDistanceCorrector;
 struct SyllableGraph;
 struct Ticket;
 

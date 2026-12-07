@@ -13,7 +13,6 @@
 #include <boost/algorithm/string.hpp>
 #include <rime/algo/algebra.h>
 #include <rime/algo/utilities.h>
-#include <rime/dict/corrector.h>
 #include <rime/dict/dict_compiler.h>
 #include <rime/dict/dict_settings.h>
 #include <rime/dict/dictionary.h>
@@ -401,28 +400,6 @@ bool DictCompiler::BuildPrism(const path& schema_file,
         script.clear();
       }
     }
-
-#if 0
-    // build corrector
-    bool enable_correction = false; // Avoid if initializer to comfort compilers
-    if (config.GetBool("translator/enable_correction", &enable_correction) &&
-        enable_correction) {
-      path corrector_path(prism_->file_path());
-      corrector_path.replace_extension("");
-      corrector_path.replace_extension(".correction.bin");
-      auto target_path = relocate_target(corrector_path,
-                                         target_resolver_.get());
-      correction_ = New<EditDistanceCorrector>(target_path);
-      if (correction_->Exists()) {
-        correction_->Remove();
-      }
-      if (!correction_->Build(syllabary, &script,
-                         dict_file_checksum, schema_file_checksum) ||
-          !correction_->Save()) {
-        return false;
-      }
-    }
-#endif
   }
   if ((options_ & kDump) && !script.empty()) {
     path dump_path(prism_->file_path());

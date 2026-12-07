@@ -7,16 +7,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <fstream>
 #include <limits>
 #include <unordered_map>
 #include <rime/gear/english_keylid.h>
-#ifndef _WIN32
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
 namespace rime {
 
@@ -41,40 +34,11 @@ inline bool is_letter(char c) {
 std::shared_ptr<EnglishKeylid> EnglishKeylid::Open(const std::string& file,
                                                    std::string* error) {
   std::shared_ptr<EnglishKeylid> model(new EnglishKeylid);
-#ifdef _WIN32
-  std::ifstream in(file, std::ios::binary);
-  if (!in) {
-    *error = "cannot open";
+  if (!model->file_.Open(file, kHeader, error))
     return nullptr;
-  }
-  model->owned_.assign(std::istreambuf_iterator<char>(in),
-                       std::istreambuf_iterator<char>());
-  model->base_ = &model->owned_[0];
-  model->size_ = model->owned_.size();
-#else
-  int fd = ::open(file.c_str(), O_RDONLY);
-  if (fd < 0) {
-    *error = "cannot open";
-    return nullptr;
-  }
-  struct stat st;
-  if (::fstat(fd, &st) != 0 || static_cast<size_t>(st.st_size) < kHeader) {
-    ::close(fd);
-    *error = "too small";
-    return nullptr;
-  }
-  void* base = ::mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-  ::close(fd);
-  if (base == MAP_FAILED) {
-    *error = "mmap failed";
-    return nullptr;
-  }
-  model->base_ = base;
-  model->size_ = st.st_size;
-  model->mapped_ = true;
-#endif
-  const char* p = static_cast<const char*>(model->base_);
-  if (model->size_ < kHeader || std::memcmp(p, kMagic, 8) != 0) {
+  const char* p = model->file_.data();
+  const size_t size = model->file_.size();
+  if (size < kHeader || std::memcmp(p, kMagic, 8) != 0) {
     *error = "not a keylid table (magic)";
     return nullptr;
   }
@@ -102,10 +66,10 @@ std::shared_ptr<EnglishKeylid> EnglishKeylid::Open(const std::string& file,
     uint64_t off, n;
     std::memcpy(&off, at, 8);
     std::memcpy(&n, at + 8, 8);
-    if (off % 8 != 0 || off > model->size_ || n > (model->size_ - off) / 4)
+    if (off % 8 != 0 || off > size || n > (size - off) / 4)
       return false;
     size_t voff = align8(off + n * 4);
-    if (voff > model->size_ || n > (model->size_ - voff) / 4)
+    if (voff > size || n > (size - voff) / 4)
       return false;
     *keys = reinterpret_cast<const uint32_t*>(p + off);
     *values = reinterpret_cast<const float*>(p + voff);
@@ -129,13 +93,6 @@ std::shared_ptr<EnglishKeylid> EnglishKeylid::Open(const std::string& file,
     }
   }
   return model;
-}
-
-EnglishKeylid::~EnglishKeylid() {
-#ifndef _WIN32
-  if (mapped_ && base_)
-    ::munmap(base_, size_);
-#endif
 }
 
 // 同 tools/gen_keylid.py 的 Table.lp（不剪枝時跟 keylid.py 的 NG.lp 相同）

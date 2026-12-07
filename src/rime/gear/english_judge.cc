@@ -7,14 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <fstream>
 #include <rime/gear/english_judge.h>
-#ifndef _WIN32
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
 namespace rime {
 
@@ -70,41 +63,12 @@ inline long find_in(const T* keys, size_t lo, size_t hi, uint32_t q) {
 std::shared_ptr<EnglishJudge> EnglishJudge::Open(const std::string& file,
                                                  std::string* error) {
   std::shared_ptr<EnglishJudge> judge(new EnglishJudge);
-#ifdef _WIN32
-  std::ifstream in(file, std::ios::binary);
-  if (!in) {
-    *error = "cannot open";
+  if (!judge->file_.Open(file, 24, error))
     return nullptr;
-  }
-  judge->owned_.assign(std::istreambuf_iterator<char>(in),
-                       std::istreambuf_iterator<char>());
-  judge->base_ = &judge->owned_[0];
-  judge->size_ = judge->owned_.size();
-#else
-  int fd = ::open(file.c_str(), O_RDONLY);
-  if (fd < 0) {
-    *error = "cannot open";
-    return nullptr;
-  }
-  struct stat st;
-  if (::fstat(fd, &st) != 0 || st.st_size < 24) {
-    ::close(fd);
-    *error = "too small";
-    return nullptr;
-  }
-  void* base = ::mmap(nullptr, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
-  ::close(fd);
-  if (base == MAP_FAILED) {
-    *error = "mmap failed";
-    return nullptr;
-  }
-  judge->base_ = base;
-  judge->size_ = st.st_size;
-  judge->mapped_ = true;
-#endif
-  const char* p = static_cast<const char*>(judge->base_);
+  const char* p = judge->file_.data();
+  const size_t size = judge->file_.size();
   const size_t header = 24 + 16 * kSections;
-  if (judge->size_ < header || std::memcmp(p, kMagic, 8) != 0) {
+  if (size < header || std::memcmp(p, kMagic, 8) != 0) {
     *error = "not a judge table (magic)";
     return nullptr;
   }
@@ -119,8 +83,8 @@ std::shared_ptr<EnglishJudge> EnglishJudge::Open(const std::string& file,
     uint64_t off;
     std::memcpy(&off, p + 24 + 16 * i, 8);
     std::memcpy(&count[i], p + 32 + 16 * i, 8);
-    if (off % 8 != 0 || off > judge->size_ ||
-        count[i] > (judge->size_ - off) / widths[i]) {
+    if (off % 8 != 0 || off > size ||
+        count[i] > (size - off) / widths[i]) {
       *error = "bad section " + std::to_string(i);
       return nullptr;
     }
@@ -159,14 +123,8 @@ std::shared_ptr<EnglishJudge> EnglishJudge::Open(const std::string& file,
   return judge;
 }
 
-EnglishJudge::~EnglishJudge() {
-#ifndef _WIN32
-  if (mapped_ && base_)
-    ::munmap(base_, size_);
-#endif
-}
-
-uint32_t EnglishJudge::Normalize(uint32_t cp) const {
+// 表裡的 TWVariants 單字對照：有就是換成的臺灣字形，沒有就是原本的碼位
+uint32_t EnglishJudge::Variant(uint32_t cp) const {
   size_t lo = 0, hi = n_map_;
   while (lo < hi) {
     size_t mid = (lo + hi) / 2;
@@ -175,8 +133,11 @@ uint32_t EnglishJudge::Normalize(uint32_t cp) const {
     else
       hi = mid;
   }
-  if (lo < n_map_ && map_[2 * lo] == cp)
-    cp = map_[2 * lo + 1];
+  return lo < n_map_ && map_[2 * lo] == cp ? map_[2 * lo + 1] : cp;
+}
+
+uint32_t EnglishJudge::Normalize(uint32_t cp) const {
+  cp = Variant(cp);
   // 表裡的字都在 16 位元內；超過的當成沒見過的字（U+FFFF 不會出現在語料）
   return cp > 0xFFFF ? 0xFFFF : cp;
 }
@@ -233,19 +194,7 @@ std::string EnglishJudge::TaiwanVariants(const std::string& text) const {
   for (size_t i = 0; i < text.size();) {
     size_t j = i;
     uint32_t cp = decode(text, &j);
-    uint32_t to = cp;
-    if (is_han(cp)) {
-      size_t lo = 0, hi = n_map_;
-      while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        if (map_[2 * mid] < cp)
-          lo = mid + 1;
-        else
-          hi = mid;
-      }
-      if (lo < n_map_ && map_[2 * lo] == cp)
-        to = map_[2 * lo + 1];
-    }
+    uint32_t to = is_han(cp) ? Variant(cp) : cp;
     if (to == cp) {
       out.append(text, i, j - i);
     } else if (to < 0x800) {

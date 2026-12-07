@@ -13,6 +13,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <rime/gear/english_table_file.h>
 
 namespace rime {
 
@@ -27,9 +28,6 @@ class EnglishKeylid {
   // 打不開、格式不對時回傳 nullptr（error 寫原因）
   static std::shared_ptr<EnglishKeylid> Open(const std::string& file,
                                              std::string* error);
-  ~EnglishKeylid();
-  EnglishKeylid(const EnglishKeylid&) = delete;
-  EnglishKeylid& operator=(const EnglishKeylid&) = delete;
 
   struct Params {
     double switch_penalty = 4;  // 每段英文扣的分數（keylid_vit.py 的 S = −4）
@@ -96,7 +94,7 @@ class EnglishKeylid {
 
   std::unique_ptr<Lattice> Analyze(const std::string& input,
                                    const Params& params) const;
-  size_t file_size() const { return size_; }
+  size_t file_size() const { return file_.size(); }
 
  private:
   struct Model {
@@ -113,10 +111,7 @@ class EnglishKeylid {
   // h：前面 4 個符號打包（每個 6 位元），x：下一個符號
   double Lp(const Model& m, uint32_t h, uint32_t x) const;
 
-  void* base_ = nullptr;
-  size_t size_ = 0;
-  bool mapped_ = false;
-  std::string owned_;  // 沒有 mmap 的平台：整個檔讀進來
+  EnglishTableFile file_;
   uint8_t id_of_[256] = {};
   uint8_t begin_ = 0, end_ = 0, unknown_ = 63;
   Model zh_, en_;

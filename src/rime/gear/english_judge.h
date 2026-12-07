@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <rime/gear/english_table_file.h>
 
 namespace rime {
 
@@ -24,26 +25,21 @@ class EnglishJudge {
   // 打不開、格式不對時回傳 nullptr（error 寫原因）
   static std::shared_ptr<EnglishJudge> Open(const std::string& file,
                                             std::string* error);
-  ~EnglishJudge();
-  EnglishJudge(const EnglishJudge&) = delete;
-  EnglishJudge& operator=(const EnglishJudge&) = delete;
 
   double Score(const std::string& text) const;
   // 一段英文（不分大小寫）的字母 log 機率
   double EnglishLogp(const std::string& word) const;
   // 漢字照表裡的 TWVariants 單字對照換成臺灣字形（simplifier@zh_hant_tw 用的也是這份對照），其他字元不動
   std::string TaiwanVariants(const std::string& text) const;
-  size_t file_size() const { return size_; }
+  size_t file_size() const { return file_.size(); }
 
  private:
   EnglishJudge() = default;
   double ChineseLogp(uint32_t a, uint32_t b, uint32_t c) const;
+  uint32_t Variant(uint32_t cp) const;
   uint32_t Normalize(uint32_t cp) const;
 
-  void* base_ = nullptr;
-  size_t size_ = 0;
-  bool mapped_ = false;
-  std::string owned_;  // 沒有 mmap 的平台：整個檔讀進來
+  EnglishTableFile file_;
   double d_ = 0.75;
   double nb_ = 1;
   const uint32_t* uni_key_ = nullptr;

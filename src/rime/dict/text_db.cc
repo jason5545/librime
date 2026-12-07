@@ -70,14 +70,16 @@ an<DbAccessor> TextDb::Query(const string& key) {
   return New<TextDbAccessor>(data_, key);
 }
 
-bool TextDb::Fetch(const string& key, string* value) {
-  if (!value || !loaded())
-    return false;
-  TextDbData::const_iterator it = data_.find(key);
-  if (it == data_.end())
+static bool fetch_map(const TextDbData& m, const string& key, string* value) {
+  auto it = m.find(key);
+  if (it == m.end())
     return false;
   *value = it->second;
   return true;
+}
+
+bool TextDb::Fetch(const string& key, string* value) {
+  return value && loaded() && fetch_map(data_, key, value);
 }
 
 bool TextDb::Update(const string& key, const string& value) {
@@ -89,9 +91,7 @@ bool TextDb::Update(const string& key, const string& value) {
 }
 
 bool TextDb::Erase(const string& key) {
-  if (!loaded() || readonly())
-    return false;
-  if (data_.erase(key) == 0)
+  if (!loaded() || readonly() || data_.erase(key) == 0)
     return false;
   modified_ = true;
   return true;
@@ -105,11 +105,9 @@ bool TextDb::Open() {
   loaded_ = !Exists() || LoadFromFile(file_path());
   if (loaded_) {
     string db_name;
-    if (!MetaFetch("/db_name", &db_name)) {
-      if (!CreateMetadata()) {
-        LOG(ERROR) << "error creating metadata.";
-        Close();
-      }
+    if (!MetaFetch("/db_name", &db_name) && !CreateMetadata()) {
+      LOG(ERROR) << "error creating metadata.";
+      Close();
     }
   } else {
     LOG(ERROR) << "Error opening db '" << name() << "'.";
@@ -180,13 +178,7 @@ bool TextDb::CreateMetadata() {
 }
 
 bool TextDb::MetaFetch(const string& key, string* value) {
-  if (!value || !loaded())
-    return false;
-  TextDbData::const_iterator it = metadata_.find(key);
-  if (it == metadata_.end())
-    return false;
-  *value = it->second;
-  return true;
+  return value && loaded() && fetch_map(metadata_, key, value);
 }
 
 bool TextDb::MetaUpdate(const string& key, const string& value) {

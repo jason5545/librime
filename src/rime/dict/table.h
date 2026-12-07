@@ -270,10 +270,6 @@ class Table : public MappedFile {
                                      const Vocabulary& vocabulary);
   table::TailIndex* BuildTailIndex(const Code& prefix,
                                    const Vocabulary& vocabulary);
-  bool BuildPhraseIndex(Code code,
-                        const Vocabulary& vocabulary,
-                        map<string, int>* index_data);
-  Array<table::Entry>* BuildEntryArray(const ShortDictEntryList& entries);
   bool BuildEntryList(const ShortDictEntryList& src, List<table::Entry>* dest);
   bool BuildEntry(const ShortDictEntry& dict_entry, table::Entry* entry);
 

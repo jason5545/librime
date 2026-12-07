@@ -77,6 +77,8 @@ class LevelDb : public Db, public Recoverable, public Transactional {
 
  private:
   void Initialize();
+  bool OpenInternal(bool readonly);
+  bool RecordMutation(const string& key, const string* value, bool ok);
   void MirrorApply(const string& key, const string* value);  // value 是 nullptr＝刪掉
   void MirrorReset();
 

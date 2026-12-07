@@ -25,11 +25,11 @@ TableAccessor::TableAccessor(const Code& index_code,
                              const List<table::Entry>* list,
                              double credibility,
                              double quality_len)
-    : index_code_(index_code),
-      entries_(list->at.get()),
-      size_(list->size),
-      credibility_(credibility),
-      quality_len_(quality_len) {}
+    : TableAccessor(index_code.data(),
+                    index_code.size(),
+                    list,
+                    credibility,
+                    quality_len) {}
 
 TableAccessor::TableAccessor(const SyllableId* index_code,
                              size_t index_code_size,
@@ -67,24 +67,18 @@ TableAccessor::TableAccessor(const Code& index_code,
                              const table::TailIndex* code_map,
                              double credibility,
                              double quality_len)
-    : index_code_(index_code),
-      long_entries_(code_map->at),
-      size_(code_map->size),
-      credibility_(credibility),
-      quality_len_(quality_len) {}
+    : TableAccessor(index_code.data(),
+                    index_code.size(),
+                    code_map,
+                    credibility,
+                    quality_len) {}
 
 bool TableAccessor::exhausted() const {
-  if (entries_ || long_entries_) {
-    return !(size_ - cursor_);
-  }
-  return true;
+  return !(entries_ || long_entries_) || cursor_ >= size_;
 }
 
 size_t TableAccessor::remaining() const {
-  if (entries_ || long_entries_) {
-    return size_ - cursor_;
-  }
-  return 0;
+  return (entries_ || long_entries_) ? size_ - cursor_ : 0;
 }
 
 const table::Entry* TableAccessor::entry() const {
@@ -176,32 +170,26 @@ bool TableQuery::Walk(SyllableId syllable_id) {
     if (!lv1_index_ || syllable_id < 0 ||
         syllable_id >= static_cast<SyllableId>(lv1_index_->size))
       return false;
-    auto node = &lv1_index_->at[syllable_id];
-    if (!node->next_level)
+    auto* next = lv1_index_->at[syllable_id].next_level.get();
+    if (!next)
       return false;
-    lv2_index_ = &node->next_level->trunk();
-  } else if (level_ == 1) {
-    if (!lv2_index_)
-      return false;
-    auto node = find_node(lv2_index_->begin(), lv2_index_->end(), syllable_id);
-    if (node == lv2_index_->end())
-      return false;
-    if (!node->next_level)
-      return false;
-    lv3_index_ = &node->next_level->trunk();
-  } else if (level_ == 2) {
-    if (!lv3_index_)
-      return false;
-    auto node = find_node(lv3_index_->begin(), lv3_index_->end(), syllable_id);
-    if (node == lv3_index_->end())
-      return false;
-    if (!node->next_level)
-      return false;
-    lv4_index_ = &node->next_level->tail();
-  } else {
-    return false;
+    lv2_index_ = &next->trunk();
+    return true;
   }
-  return true;
+  if (level_ == 1 || level_ == 2) {
+    auto* index = level_ == 1 ? lv2_index_ : lv3_index_;
+    if (!index)
+      return false;
+    auto* node = find_node(index->begin(), index->end(), syllable_id);
+    if (node == index->end() || !node->next_level)
+      return false;
+    if (level_ == 1)
+      lv3_index_ = &node->next_level->trunk();
+    else
+      lv4_index_ = &node->next_level->tail();
+    return true;
+  }
+  return false;
 }
 
 inline static Code add_syllable(Code code, SyllableId syllable_id) {
@@ -467,35 +455,25 @@ table::HeadIndex* Table::BuildHeadIndex(const Vocabulary& vocabulary,
 table::TrunkIndex* Table::BuildTrunkIndex(const Code& prefix,
                                           const Vocabulary& vocabulary) {
   auto index = CreateArray<table::TrunkIndexNode>(vocabulary.size());
-  if (!index) {
+  if (!index)
     return NULL;
-  }
   size_t count = 0;
   for (const auto& v : vocabulary) {
-    int syllable_id = v.first;
-    auto& node(index->at[count++]);
-    node.key = syllable_id;
-    const auto& entries(v.second.entries);
-    if (!BuildEntryList(entries, &node.entries)) {
+    auto& node = index->at[count++];
+    node.key = v.first;
+    if (!BuildEntryList(v.second.entries, &node.entries))
       return NULL;
-    }
     if (v.second.next_level) {
       Code code(prefix);
-      code.push_back(syllable_id);
-      if (code.size() < Code::kIndexCodeMaxLength) {
-        auto next_level_index = BuildTrunkIndex(code, *v.second.next_level);
-        if (!next_level_index) {
-          return NULL;
-        }
-        node.next_level =
-            reinterpret_cast<table::PhraseIndex*>(next_level_index);
-      } else {
-        auto tail_index = BuildTailIndex(code, *v.second.next_level);
-        if (!tail_index) {
-          return NULL;
-        }
-        node.next_level = reinterpret_cast<table::PhraseIndex*>(tail_index);
-      }
+      code.push_back(v.first);
+      void* next = code.size() < Code::kIndexCodeMaxLength
+                       ? static_cast<void*>(
+                             BuildTrunkIndex(code, *v.second.next_level))
+                       : static_cast<void*>(
+                             BuildTailIndex(code, *v.second.next_level));
+      if (!next)
+        return NULL;
+      node.next_level = reinterpret_cast<table::PhraseIndex*>(next);
     }
   }
   return index;
@@ -503,17 +481,16 @@ table::TrunkIndex* Table::BuildTrunkIndex(const Code& prefix,
 
 table::TailIndex* Table::BuildTailIndex(const Code& prefix,
                                         const Vocabulary& vocabulary) {
-  if (vocabulary.find(-1) == vocabulary.end()) {
+  auto it = vocabulary.find(-1);
+  if (it == vocabulary.end())
     return NULL;
-  }
-  const auto& page(vocabulary.find(-1)->second);
+  const auto& page = it->second;
   auto index = CreateArray<table::LongEntry>(page.entries.size());
-  if (!index) {
+  if (!index)
     return NULL;
-  }
   size_t count = 0;
   for (const auto& src : page.entries) {
-    auto& dest(index->at[count++]);
+    auto& dest = index->at[count++];
     size_t extra_code_length = src->code.size() - Code::kIndexCodeMaxLength;
     dest.extra_code.size = extra_code_length;
     dest.extra_code.at = Allocate<SyllableId>(extra_code_length);
@@ -526,19 +503,6 @@ table::TailIndex* Table::BuildTailIndex(const Code& prefix,
     BuildEntry(*src, &dest.entry);
   }
   return index;
-}
-
-Array<table::Entry>* Table::BuildEntryArray(const ShortDictEntryList& entries) {
-  auto array = CreateArray<table::Entry>(entries.size());
-  if (!array) {
-    return NULL;
-  }
-  for (size_t i = 0; i < entries.size(); ++i) {
-    if (!BuildEntry(*entries[i], &array->at[i])) {
-      return NULL;
-    }
-  }
-  return array;
 }
 
 bool Table::BuildEntryList(const ShortDictEntryList& src,

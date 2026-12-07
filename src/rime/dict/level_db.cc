@@ -19,82 +19,37 @@ namespace rime {
 static const char* kMetaCharacter = "\x01";
 
 struct LevelDbCursor {
-  leveldb::Iterator* iterator = nullptr;
+  the<leveldb::Iterator> it;
 
-  LevelDbCursor(leveldb::DB* db) {
+  explicit LevelDbCursor(leveldb::DB* db) {
     leveldb::ReadOptions options;
     options.fill_cache = false;
-    iterator = db->NewIterator(options);
+    it.reset(db->NewIterator(options));
   }
 
-  bool IsValid() const { return iterator && iterator->Valid(); }
-
-  string GetKey() const { return iterator->key().ToString(); }
-
-  string GetValue() const { return iterator->value().ToString(); }
-
-  void Next() { iterator->Next(); }
-
+  bool IsValid() const { return it && it->Valid(); }
   bool Jump(const string& key) {
-    if (!iterator) {
+    if (!it)
       return false;
-    }
-    iterator->Seek(key);
+    it->Seek(key);
     return true;
-  }
-
-  void Release() {
-    delete iterator;
-    iterator = nullptr;
   }
 };
 
 struct LevelDbWrapper {
-  leveldb::DB* ptr = nullptr;
+  the<leveldb::DB> ptr;
   leveldb::WriteBatch batch;
 
   leveldb::Status Open(const path& file_path, bool readonly) {
     leveldb::Options options;
     options.create_if_missing = !readonly;
-    return leveldb::DB::Open(options, file_path.string(), &ptr);
+    leveldb::DB* raw = nullptr;
+    auto status = leveldb::DB::Open(options, file_path.string(), &raw);
+    ptr.reset(raw);
+    return status;
   }
 
-  void Release() {
-    delete ptr;
-    ptr = nullptr;
-  }
-
-  LevelDbCursor* CreateCursor() { return new LevelDbCursor(ptr); }
-
-  bool Fetch(const string& key, string* value) {
-    auto status = ptr->Get(leveldb::ReadOptions(), key, value);
-    return status.ok();
-  }
-
-  bool Update(const string& key, const string& value, bool write_batch) {
-    if (write_batch) {
-      batch.Put(key, value);
-      return true;
-    }
-    auto status = ptr->Put(leveldb::WriteOptions(), key, value);
-    return status.ok();
-  }
-
-  bool Erase(const string& key, bool write_batch) {
-    if (write_batch) {
-      batch.Delete(key);
-      return true;
-    }
-    auto status = ptr->Delete(leveldb::WriteOptions(), key);
-    return status.ok();
-  }
-
-  void ClearBatch() { batch.Clear(); }
-
-  bool CommitBatch() {
-    auto status = ptr->Write(leveldb::WriteOptions(), &batch);
-    return status.ok();
-  }
+  LevelDbCursor* CreateCursor() { return new LevelDbCursor(ptr.get()); }
 };
 
 // 蓬萊：使用者詞條的記憶體副本。UserDictionary::Lookup 每個鍵、每個起點都做一次深度到
@@ -203,9 +158,7 @@ LevelDbAccessor::LevelDbAccessor(LevelDbCursor* cursor, const string& prefix)
   Reset();
 }
 
-LevelDbAccessor::~LevelDbAccessor() {
-  cursor_->Release();
-}
+LevelDbAccessor::~LevelDbAccessor() = default;
 
 bool LevelDbAccessor::Reset() {
   return cursor_->Jump(prefix_);
@@ -218,20 +171,20 @@ bool LevelDbAccessor::Jump(const string& key) {
 bool LevelDbAccessor::GetNextRecord(string* key, string* value) {
   if (!cursor_->IsValid() || !key || !value)
     return false;
-  *key = cursor_->GetKey();
+  *key = cursor_->it->key().ToString();
   if (!MatchesPrefix(*key)) {
     return false;
   }
   if (is_metadata_query_) {
     key->erase(0, 1);  // remove meta character
   }
-  *value = cursor_->GetValue();
-  cursor_->Next();
+  *value = cursor_->it->value().ToString();
+  cursor_->it->Next();
   return true;
 }
 
 bool LevelDbAccessor::exhausted() {
-  return !cursor_->IsValid() || !MatchesPrefix(cursor_->GetKey());
+  return !cursor_->IsValid() || !MatchesPrefix(cursor_->it->key().ToString());
 }
 
 // LevelDb members
@@ -270,35 +223,40 @@ an<DbAccessor> LevelDb::Query(const string& key) {
 bool LevelDb::Fetch(const string& key, string* value) {
   if (!value || !loaded())
     return false;
-  return db_->Fetch(key, value);
+  return db_->ptr->Get(leveldb::ReadOptions(), key, value).ok();
+}
+
+bool LevelDb::RecordMutation(const string& key, const string* value, bool ok) {
+  version_ = NewVersion();
+  if (!ok)
+    MirrorReset();  // 不確定寫了沒，下次查詢從 LevelDB 重建
+  else if (in_transaction())
+    pending_.emplace_back(key, value ? std::optional<string>(*value) : std::nullopt);
+  else
+    MirrorApply(key, value);
+  return ok;
 }
 
 bool LevelDb::Update(const string& key, const string& value) {
   if (!loaded() || readonly())
     return false;
-  bool ok = db_->Update(key, value, in_transaction());
-  version_ = NewVersion();
-  if (!ok)
-    MirrorReset();  // 不確定寫了沒，下次查詢從 LevelDB 重建
-  else if (in_transaction())
-    pending_.emplace_back(key, value);
+  bool ok = true;
+  if (in_transaction())
+    db_->batch.Put(key, value);
   else
-    MirrorApply(key, &value);
-  return ok;
+    ok = db_->ptr->Put(leveldb::WriteOptions(), key, value).ok();
+  return RecordMutation(key, &value, ok);
 }
 
 bool LevelDb::Erase(const string& key) {
   if (!loaded() || readonly())
     return false;
-  bool ok = db_->Erase(key, in_transaction());
-  version_ = NewVersion();
-  if (!ok)
-    MirrorReset();
-  else if (in_transaction())
-    pending_.emplace_back(key, std::nullopt);
+  bool ok = true;
+  if (in_transaction())
+    db_->batch.Delete(key);
   else
-    MirrorApply(key, nullptr);
-  return ok;
+    ok = db_->ptr->Delete(leveldb::WriteOptions(), key).ok();
+  return RecordMutation(key, nullptr, ok);
 }
 
 size_t LevelDb::NewVersion() {
@@ -312,9 +270,9 @@ an<DbAccessor> LevelDb::QueryUserEntries() {
   if (!mirror_) {
     auto mirror = New<LevelDbMirror>();
     the<LevelDbCursor> cursor(db_->CreateCursor());
-    for (cursor->Jump(" "); cursor->IsValid(); cursor->Next())
-      mirror->rows.emplace_back(cursor->GetKey(), cursor->GetValue());
-    cursor->Release();
+    for (cursor->Jump(" "); cursor->IsValid(); cursor->it->Next())
+      mirror->rows.emplace_back(cursor->it->key().ToString(),
+                                cursor->it->value().ToString());
     mirror->rows.shrink_to_fit();
     mirror_ = mirror;
   }
@@ -396,53 +354,46 @@ bool LevelDb::Remove() {
   return true;
 }
 
-bool LevelDb::Open() {
+bool LevelDb::OpenInternal(bool readonly) {
   if (loaded())
     return false;
   MirrorReset();
   pending_.clear();
   version_ = NewVersion();
   Initialize();
-  readonly_ = false;
+  readonly_ = readonly;
   auto status = db_->Open(file_path(), readonly_);
   loaded_ = status.ok();
-
-  if (loaded_) {
+  if (!loaded_) {
+    if (readonly_)
+      LOG(ERROR) << "Error opening db '" << name() << "' read-only.";
+    else
+      LOG(ERROR) << "Error opening db '" << name() << "': " << status.ToString();
+    return false;
+  }
+  if (!readonly_) {
     string db_name;
-    if (!MetaFetch("/db_name", &db_name)) {
-      if (!CreateMetadata()) {
-        LOG(ERROR) << "error creating metadata.";
-        Close();
-      }
+    if (!MetaFetch("/db_name", &db_name) && !CreateMetadata()) {
+      LOG(ERROR) << "error creating metadata.";
+      Close();
     }
-  } else {
-    LOG(ERROR) << "Error opening db '" << name() << "': " << status.ToString();
   }
   return loaded_;
 }
 
-bool LevelDb::OpenReadOnly() {
-  if (loaded())
-    return false;
-  MirrorReset();
-  pending_.clear();
-  version_ = NewVersion();
-  Initialize();
-  readonly_ = true;
-  auto status = db_->Open(file_path(), readonly_);
-  loaded_ = status.ok();
+bool LevelDb::Open() {
+  return OpenInternal(false);
+}
 
-  if (!loaded_) {
-    LOG(ERROR) << "Error opening db '" << name() << "' read-only.";
-  }
-  return loaded_;
+bool LevelDb::OpenReadOnly() {
+  return OpenInternal(true);
 }
 
 bool LevelDb::Close() {
   if (!loaded())
     return false;
 
-  db_->Release();
+  db_->ptr.reset();
   MirrorReset();
   pending_.clear();
   version_ = NewVersion();
@@ -469,7 +420,7 @@ bool LevelDb::MetaUpdate(const string& key, const string& value) {
 bool LevelDb::BeginTransaction() {
   if (!loaded())
     return false;
-  db_->ClearBatch();
+  db_->batch.Clear();
   pending_.clear();
   version_ = NewVersion();
   in_transaction_ = true;
@@ -479,7 +430,7 @@ bool LevelDb::BeginTransaction() {
 bool LevelDb::AbortTransaction() {
   if (!loaded() || !in_transaction())
     return false;
-  db_->ClearBatch();
+  db_->batch.Clear();
   pending_.clear();
   version_ = NewVersion();
   in_transaction_ = false;
@@ -489,18 +440,17 @@ bool LevelDb::AbortTransaction() {
 bool LevelDb::CommitTransaction() {
   if (!loaded() || !in_transaction())
     return false;
-  bool ok = db_->CommitBatch();
-  db_->ClearBatch();
+  bool ok = db_->ptr->Write(leveldb::WriteOptions(), &db_->batch).ok();
+  db_->batch.Clear();
   version_ = NewVersion();
   in_transaction_ = false;
   if (ok) {
     for (const auto& op : pending_)
       MirrorApply(op.first, op.second ? &*op.second : nullptr);
-    pending_.clear();
   } else {
     MirrorReset();
-    pending_.clear();
   }
+  pending_.clear();
   return ok;
 }
 

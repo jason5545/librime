@@ -57,12 +57,23 @@ AsciiComposer::~AsciiComposer() {
   connection_.disconnect();
 }
 
+static int modifier_group(int ch) {
+  if (ch == XK_Shift_L || ch == XK_Shift_R)
+    return 1;
+  if (ch == XK_Control_L || ch == XK_Control_R)
+    return 2;
+  if (ch == XK_Alt_L || ch == XK_Alt_R)
+    return 3;
+  if (ch == XK_Super_L || ch == XK_Super_R)
+    return 4;
+  return 0;
+}
+
 ProcessResult AsciiComposer::ProcessKeyEvent(const KeyEvent& key_event) {
   if (key_event.shift() + key_event.ctrl() + key_event.alt() +
           key_event.super() >
       1) {
-    shift_key_pressed_ = ctrl_key_pressed_ = alt_key_pressed_ =
-        super_key_pressed_ = false;
+    pressed_modifier_ = 0;
     return kNoop;
   }
   if (caps_lock_switch_style_ != kAsciiModeSwitchNoop) {
@@ -73,53 +84,33 @@ ProcessResult AsciiComposer::ProcessKeyEvent(const KeyEvent& key_event) {
   int ch = key_event.keycode();
   if (ch == XK_Eisu_toggle) {  // Alphanumeric toggle
     if (!key_event.release()) {
-      shift_key_pressed_ = ctrl_key_pressed_ = false;
+      if (pressed_modifier_ == 1 || pressed_modifier_ == 2)
+        pressed_modifier_ = 0;
       ToggleAsciiModeWithKey(ch);
       return kAccepted;
     } else {
       return kRejected;
     }
   }
-  bool is_shift = (ch == XK_Shift_L || ch == XK_Shift_R);
-  bool is_ctrl = (ch == XK_Control_L || ch == XK_Control_R);
-  bool is_alt = (ch == XK_Alt_L || ch == XK_Alt_R);
-  bool is_super = (ch == XK_Super_L || ch == XK_Super_R);
-  if (is_shift || is_ctrl || is_alt || is_super) {
+  if (int mod = modifier_group(ch)) {
     if (key_event.release()) {
-      if (shift_key_pressed_ || ctrl_key_pressed_ || alt_key_pressed_ ||
-          super_key_pressed_) {
-        auto now = std::chrono::steady_clock::now();
-        if (((is_shift && shift_key_pressed_) ||
-             (is_ctrl && ctrl_key_pressed_) || (is_alt && alt_key_pressed_) ||
-             (is_super && super_key_pressed_)) &&
-            now < toggle_expired_) {
+      if (pressed_modifier_) {
+        if (pressed_modifier_ == mod &&
+            std::chrono::steady_clock::now() < toggle_expired_) {
           ToggleAsciiModeWithKey(ch);
         }
-        shift_key_pressed_ = ctrl_key_pressed_ = alt_key_pressed_ =
-            super_key_pressed_ = false;
-        return kNoop;
+        pressed_modifier_ = 0;
       }
-    } else if (!(shift_key_pressed_ || ctrl_key_pressed_ || alt_key_pressed_ ||
-                 super_key_pressed_)) {
-      // first key down
-      if (is_shift)
-        shift_key_pressed_ = true;
-      else if (is_ctrl)
-        ctrl_key_pressed_ = true;
-      else if (is_alt)
-        alt_key_pressed_ = true;
-      else if (is_super)
-        super_key_pressed_ = true;
-      // will not toggle unless the toggle key is released shortly
-      const auto toggle_duration_limit = std::chrono::milliseconds(500);
-      auto now = std::chrono::steady_clock::now();
-      toggle_expired_ = now + toggle_duration_limit;
+    } else if (!pressed_modifier_) {
+      // first key down; will not toggle unless released shortly
+      pressed_modifier_ = mod;
+      toggle_expired_ =
+          std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
     }
     return kNoop;
   }
   // other keys
-  shift_key_pressed_ = ctrl_key_pressed_ = alt_key_pressed_ =
-      super_key_pressed_ = false;
+  pressed_modifier_ = 0;
   // possible key binding: Control+x, Shift+space
   if (key_event.ctrl() || key_event.alt() || key_event.super() ||
       (key_event.shift() && ch == XK_space)) {
@@ -144,8 +135,7 @@ ProcessResult AsciiComposer::ProcessCapsLock(const KeyEvent& key_event) {
   int ch = key_event.keycode();
   if (ch == XK_Caps_Lock) {
     if (!key_event.release()) {
-      shift_key_pressed_ = ctrl_key_pressed_ = alt_key_pressed_ =
-          super_key_pressed_ = false;
+      pressed_modifier_ = 0;
       // temporarily disable good-old (uppercase) Caps Lock as mode switch key
       // in case the user switched to ascii mode with other keys, eg. with Shift
       if (good_old_caps_lock_ && !toggle_with_caps_) {

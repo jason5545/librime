@@ -363,12 +363,6 @@ size_t Navigator::ToSpanEnd(size_t pos) {
   return SkipDelimiterForward(pos);
 }
 
-// Find 'leading_delim_end', or the start pos of the actual syllable,
-// if pos in leading delimiters, i.e. [start, leading_delim_end].
-size_t Navigator::ToSyllableStart(size_t pos) {
-  return SkipDelimiterForward(pos);
-}
-
 // Find 'trailing_delim_start', or the end pos of the actual syllable,
 // if pos in trailing delimiters, i.e. [trailing_delim_end, end].
 size_t Navigator::ToSyllableEnd(size_t pos) {

@@ -195,6 +195,15 @@ struct DynamicProgramming {
   }
 };
 
+static an<Sentence> build_sentence(const Language* language, const Line& line) {
+  auto sentence = New<Sentence>(language);
+  for (const auto* c : line.components()) {
+    if (c->entry)
+      sentence->Extend(*c->entry, c->end_pos, c->weight);
+  }
+  return sentence;
+}
+
 template <class Strategy>
 an<Sentence> Poet::MakeSentenceWithStrategy(const WordGraph& graph,
                                             size_t total_length,
@@ -237,13 +246,7 @@ an<Sentence> Poet::MakeSentenceWithStrategy(const WordGraph& graph,
   if (found == states.end() || found->second.empty())
     return nullptr;
   const Line& best = Strategy::BestLineInState(found->second, compare_);
-  auto sentence = New<Sentence>(language_);
-  for (const auto* c : best.components()) {
-    if (!c->entry)
-      continue;
-    sentence->Extend(*c->entry, c->end_pos, c->weight);
-  }
-  return sentence;
+  return build_sentence(language_, best);
 }
 
 an<Sentence> Poet::MakeSentence(const WordGraph& graph,
@@ -381,13 +384,7 @@ deque<an<Sentence>> Poet::MakeSentences(const WordGraph& graph,
       cutoff_threshold *= acceleration;
     }
     last_weight = cur_weight;
-    auto sentence = New<Sentence>(language_);
-    for (const auto* c : candidate.components()) {
-      if (!c->entry)
-        continue;
-      sentence->Extend(*c->entry, c->end_pos, c->weight);
-    }
-    results.emplace_back(sentence);
+    results.emplace_back(build_sentence(language_, candidate));
   }
   return results;
 }

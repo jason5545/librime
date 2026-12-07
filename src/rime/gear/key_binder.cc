@@ -240,32 +240,21 @@ KeyBinder::KeyBinder(const Ticket& ticket)
   LoadConfig();
 }
 
-class KeyBindingConditions : public set<KeyBindingCondition> {
- public:
-  explicit KeyBindingConditions(Context* ctx);
-};
-
-KeyBindingConditions::KeyBindingConditions(Context* ctx) {
-  insert(kAlways);
-
-  if (ctx->IsComposing()) {
-    insert(kWhenComposing);
-  }
-
-  if (ctx->HasMenu() && !ctx->get_option("ascii_mode")) {
-    insert(kWhenHasMenu);
-  }
-
-  Composition& comp = ctx->composition();
+static unsigned active_conditions(Context* ctx) {
+  unsigned mask = 1u << kAlways;
+  if (ctx->IsComposing())
+    mask |= 1u << kWhenComposing;
+  if (ctx->HasMenu() && !ctx->get_option("ascii_mode"))
+    mask |= 1u << kWhenHasMenu;
+  const Composition& comp = ctx->composition();
   if (!comp.empty()) {
     const Segment& last_seg = comp.back();
-    if (last_seg.HasTag("paging")) {
-      insert(kWhenPaging);
-    }
-    if (last_seg.HasTag("prediction")) {
-      insert(kWhenPredicting);
-    }
+    if (last_seg.HasTag("paging"))
+      mask |= 1u << kWhenPaging;
+    if (last_seg.HasTag("prediction"))
+      mask |= 1u << kWhenPredicting;
   }
+  return mask;
 }
 
 ProcessResult KeyBinder::ProcessKeyEvent(const KeyEvent& key_event) {
@@ -273,11 +262,12 @@ ProcessResult KeyBinder::ProcessKeyEvent(const KeyEvent& key_event) {
     return kNoop;
   if (ReinterpretPagingKey(key_event))
     return kNoop;
-  if (key_bindings_->find(key_event) == key_bindings_->end())
+  auto it = key_bindings_->find(key_event);
+  if (it == key_bindings_->end())
     return kNoop;
-  KeyBindingConditions conditions(engine_->context());
-  for (const KeyBinding& binding : (*key_bindings_)[key_event]) {
-    if (conditions.find(binding.whence) == conditions.end())
+  unsigned conditions = active_conditions(engine_->context());
+  for (const KeyBinding& binding : it->second) {
+    if (!(conditions & (1u << binding.whence)))
       continue;
     PerformKeyBinding(binding);
     return kAccepted;

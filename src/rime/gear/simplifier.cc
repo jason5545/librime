@@ -85,6 +85,27 @@ class Opencc {
   }
 
  private:
+  static string ConvertPrefix(const opencc::DictPtr& dict,
+                              const char* str,
+                              bool random) {
+    std::ostringstream buffer;
+    for (const char* p = str; *p != '\0';) {
+      auto matched = dict->MatchPrefix(p);
+      size_t len;
+      if (matched.IsNull()) {
+        len = opencc::UTF8Util::NextCharLength(p);
+        buffer << opencc::UTF8Util::FromSubstr(p, len);
+      } else {
+        len = matched.Get()->KeyLength();
+        buffer << (random ? matched.Get()->Values().at(
+                                rand() % matched.Get()->NumValues())
+                          : matched.Get()->GetDefault());
+      }
+      p += len;
+    }
+    return buffer.str();
+  }
+
   bool ConvertWordUncached(const string& text, vector<string>* forms) {
     Initialize();
     if (converter_ == nullptr) {
@@ -108,21 +129,8 @@ class Opencc {
           // There is no exact match, but still need to convert partially
           // matched in a chain conversion. Here apply default (max. seg.)
           // match to get the most probable conversion result
-          std::ostringstream buffer;
-          for (const char* wstr = original_word.c_str(); *wstr != '\0';) {
-            opencc::Optional<const opencc::DictEntry*> matched =
-                dict->MatchPrefix(wstr);
-            size_t matched_length;
-            if (matched.IsNull()) {
-              matched_length = opencc::UTF8Util::NextCharLength(wstr);
-              buffer << opencc::UTF8Util::FromSubstr(wstr, matched_length);
-            } else {
-              matched_length = matched.Get()->KeyLength();
-              buffer << matched.Get()->GetDefault();
-            }
-            wstr += matched_length;
-          }
-          const string& converted_word = buffer.str();
+          const string converted_word =
+              ConvertPrefix(dict, original_word.c_str(), false);
           // Even if current dictionary doesn't convert the word
           // (converted_word == original_word), we still need to keep it for
           // subsequent dicts in the chain. e.g. s2t.json expands 里 to 里 and
@@ -163,22 +171,7 @@ class Opencc {
       if (dict == nullptr) {
         return false;
       }
-      std::ostringstream buffer;
-      for (const char* pstr = phrase; *pstr != '\0';) {
-        opencc::Optional<const opencc::DictEntry*> matched =
-            dict->MatchPrefix(pstr);
-        size_t matched_length;
-        if (matched.IsNull()) {
-          matched_length = opencc::UTF8Util::NextCharLength(pstr);
-          buffer << opencc::UTF8Util::FromSubstr(pstr, matched_length);
-        } else {
-          matched_length = matched.Get()->KeyLength();
-          size_t i = rand() % (matched.Get()->NumValues());
-          buffer << matched.Get()->Values().at(i);
-        }
-        pstr += matched_length;
-      }
-      *simplified = buffer.str();
+      *simplified = ConvertPrefix(dict, phrase, true);
       phrase = simplified->c_str();
     }
     return *simplified != text;

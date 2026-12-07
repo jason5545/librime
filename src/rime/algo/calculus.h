@@ -54,6 +54,17 @@ class Transformation : public Calculation {
   bool Apply(Spelling* spelling) override;
 
  protected:
+  // creates a calculation of type T from "<op>/pattern/replacement/..."
+  template <class T>
+  static Calculation* Create(const vector<string>& args) {
+    if (args.size() < 3 || args[1].empty())
+      return NULL;
+    the<T> x(new T);
+    x->pattern_.assign(args[1]);
+    x->replacement_.assign(args[2]);
+    return x.release();
+  }
+
   boost::regex pattern_;
   string replacement_;
 };

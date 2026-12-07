@@ -28,75 +28,33 @@ static Selector::ActionDef selector_actions[] = {
 
 Selector::Selector(const Ticket& ticket)
     : Processor(ticket), KeyBindingProcessor(selector_actions) {
-  // default key bindings
-  {
-    auto& keymap = get_keymap(Horizontal | Stacked);
-    keymap.Bind({XK_Up, 0}, &Selector::PreviousCandidate);
-    keymap.Bind({XK_KP_Up, 0}, &Selector::PreviousCandidate);
-    keymap.Bind({XK_Down, 0}, &Selector::NextCandidate);
-    keymap.Bind({XK_KP_Down, 0}, &Selector::NextCandidate);
-    keymap.Bind({XK_Prior, 0}, &Selector::PreviousPage);
-    keymap.Bind({XK_KP_Prior, 0}, &Selector::PreviousPage);
-    keymap.Bind({XK_Next, 0}, &Selector::NextPage);
-    keymap.Bind({XK_KP_Next, 0}, &Selector::NextPage);
-    keymap.Bind({XK_Home, 0}, &Selector::Home);
-    keymap.Bind({XK_KP_Home, 0}, &Selector::Home);
-    keymap.Bind({XK_End, 0}, &Selector::End);
-    keymap.Bind({XK_KP_End, 0}, &Selector::End);
-  }
-  {
-    auto& keymap = get_keymap(Horizontal | Linear);
-    keymap.Bind({XK_Left, 0}, &Selector::PreviousCandidate);
-    keymap.Bind({XK_KP_Left, 0}, &Selector::PreviousCandidate);
-    keymap.Bind({XK_Right, 0}, &Selector::NextCandidate);
-    keymap.Bind({XK_KP_Right, 0}, &Selector::NextCandidate);
-    keymap.Bind({XK_Up, 0}, &Selector::PreviousPage);
-    keymap.Bind({XK_KP_Up, 0}, &Selector::PreviousPage);
-    keymap.Bind({XK_Down, 0}, &Selector::NextPage);
-    keymap.Bind({XK_KP_Down, 0}, &Selector::NextPage);
-    keymap.Bind({XK_Prior, 0}, &Selector::PreviousPage);
-    keymap.Bind({XK_KP_Prior, 0}, &Selector::PreviousPage);
-    keymap.Bind({XK_Next, 0}, &Selector::NextPage);
-    keymap.Bind({XK_KP_Next, 0}, &Selector::NextPage);
-    keymap.Bind({XK_Home, 0}, &Selector::Home);
-    keymap.Bind({XK_KP_Home, 0}, &Selector::Home);
-    keymap.Bind({XK_End, 0}, &Selector::End);
-    keymap.Bind({XK_KP_End, 0}, &Selector::End);
-  }
-  {
-    auto& keymap = get_keymap(Vertical | Stacked);
-    keymap.Bind({XK_Right, 0}, &Selector::PreviousCandidate);
-    keymap.Bind({XK_KP_Right, 0}, &Selector::PreviousCandidate);
-    keymap.Bind({XK_Left, 0}, &Selector::NextCandidate);
-    keymap.Bind({XK_KP_Left, 0}, &Selector::NextCandidate);
-    keymap.Bind({XK_Prior, 0}, &Selector::PreviousPage);
-    keymap.Bind({XK_KP_Prior, 0}, &Selector::PreviousPage);
-    keymap.Bind({XK_Next, 0}, &Selector::NextPage);
-    keymap.Bind({XK_KP_Next, 0}, &Selector::NextPage);
-    keymap.Bind({XK_Home, 0}, &Selector::Home);
-    keymap.Bind({XK_KP_Home, 0}, &Selector::Home);
-    keymap.Bind({XK_End, 0}, &Selector::End);
-    keymap.Bind({XK_KP_End, 0}, &Selector::End);
-  }
-  {
-    auto& keymap = get_keymap(Vertical | Linear);
-    keymap.Bind({XK_Up, 0}, &Selector::PreviousCandidate);
-    keymap.Bind({XK_KP_Up, 0}, &Selector::PreviousCandidate);
-    keymap.Bind({XK_Down, 0}, &Selector::NextCandidate);
-    keymap.Bind({XK_KP_Down, 0}, &Selector::NextCandidate);
-    keymap.Bind({XK_Right, 0}, &Selector::PreviousPage);
-    keymap.Bind({XK_KP_Right, 0}, &Selector::PreviousPage);
-    keymap.Bind({XK_Left, 0}, &Selector::NextPage);
-    keymap.Bind({XK_KP_Left, 0}, &Selector::NextPage);
-    keymap.Bind({XK_Prior, 0}, &Selector::PreviousPage);
-    keymap.Bind({XK_KP_Prior, 0}, &Selector::PreviousPage);
-    keymap.Bind({XK_Next, 0}, &Selector::NextPage);
-    keymap.Bind({XK_KP_Next, 0}, &Selector::NextPage);
-    keymap.Bind({XK_Home, 0}, &Selector::Home);
-    keymap.Bind({XK_KP_Home, 0}, &Selector::Home);
-    keymap.Bind({XK_End, 0}, &Selector::End);
-    keymap.Bind({XK_KP_End, 0}, &Selector::End);
-  }
+  // default key bindings: page keys, Home and End are the same in every
+  // layout, arrow keys vary; each key also works on the numeric keypad.
+  using Keys = std::initializer_list<pair<int, HandlerPtr>>;
+  auto bind = [this](int layout, Keys arrow_keys) {
+    auto& keymap = get_keymap(layout);
+    for (Keys keys : {arrow_keys, Keys{{XK_Prior, &Selector::PreviousPage},
+                                       {XK_Next, &Selector::NextPage},
+                                       {XK_Home, &Selector::Home},
+                                       {XK_End, &Selector::End}}}) {
+      for (const auto& key : keys) {
+        keymap.Bind({key.first, 0}, key.second);
+        keymap.Bind({key.first + (XK_KP_Home - XK_Home), 0}, key.second);
+      }
+    }
+  };
+  bind(Horizontal | Stacked, {{XK_Up, &Selector::PreviousCandidate},
+                              {XK_Down, &Selector::NextCandidate}});
+  bind(Horizontal | Linear, {{XK_Left, &Selector::PreviousCandidate},
+                             {XK_Right, &Selector::NextCandidate},
+                             {XK_Up, &Selector::PreviousPage},
+                             {XK_Down, &Selector::NextPage}});
+  bind(Vertical | Stacked, {{XK_Right, &Selector::PreviousCandidate},
+                            {XK_Left, &Selector::NextCandidate}});
+  bind(Vertical | Linear, {{XK_Up, &Selector::PreviousCandidate},
+                           {XK_Down, &Selector::NextCandidate},
+                           {XK_Right, &Selector::PreviousPage},
+                           {XK_Left, &Selector::NextPage}});
 
   Config* config = engine_->schema()->config();
   LoadConfig(config, "selector", Horizontal | Stacked);

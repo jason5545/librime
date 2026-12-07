@@ -81,7 +81,10 @@ an<EnglishLexicon> EnglishLexicon::Require(const string& name,
   return lexicon;
 }
 
-an<EnglishJudge> EnglishLexicon::RequireJudge(const string& name) {
+// 判斷表、按鍵層語言辨識的表（<name>.tbl，使用者資料夾的優先）：what 是寫進紀錄的名稱。
+// 只留弱參照：沒有翻譯器在用（重新部署之後）就放掉 mmap；檔案換過（修改時間不同）就重開
+template <class T>
+static an<T> RequireTable(const string& name, const char* what) {
   if (name.empty())
     return nullptr;
   const auto& deployer = Service::instance().deployer();
@@ -94,70 +97,38 @@ an<EnglishJudge> EnglishLexicon::RequireJudge(const string& name) {
     }
   }
   if (file.empty()) {
-    LOG(WARNING) << "english judge table not found: " << name << ".tbl";
+    LOG(WARNING) << what << " table not found: " << name << ".tbl";
     return nullptr;
   }
   std::error_code ec;
   auto mtime = static_cast<long long>(
       std::filesystem::last_write_time(file, ec).time_since_epoch().count());
-  // 只留弱參照：沒有翻譯器在用（重新部署之後）就放掉 mmap；檔案換過（修改時間不同）就重開
   static std::mutex mutex;
-  static map<string, pair<long long, weak<EnglishJudge>>> cache;
+  static map<string, pair<long long, weak<T>>> cache;
   std::lock_guard<std::mutex> lock(mutex);
   auto& slot = cache[file.u8string()];
-  if (auto judge = slot.second.lock()) {
+  if (auto table = slot.second.lock()) {
     if (slot.first == mtime)
-      return judge;
+      return table;
   }
   string error;
-  auto judge = EnglishJudge::Open(file.string(), &error);
-  if (judge) {
-    LOG(INFO) << "english judge: " << file << " (" << judge->file_size()
+  auto table = T::Open(file.string(), &error);
+  if (table) {
+    LOG(INFO) << what << ": " << file << " (" << table->file_size()
               << " bytes)";
   } else {
-    LOG(ERROR) << "english judge: cannot load " << file << ": " << error;
+    LOG(ERROR) << what << ": cannot load " << file << ": " << error;
   }
-  slot = {mtime, judge};
-  return judge;
+  slot = {mtime, table};
+  return table;
+}
+
+an<EnglishJudge> EnglishLexicon::RequireJudge(const string& name) {
+  return RequireTable<EnglishJudge>(name, "english judge");
 }
 
 an<EnglishKeylid> EnglishLexicon::RequireKeylid(const string& name) {
-  if (name.empty())
-    return nullptr;
-  const auto& deployer = Service::instance().deployer();
-  path file;
-  for (const auto& dir : {deployer.user_data_dir, deployer.shared_data_dir}) {
-    path candidate = dir / (name + ".tbl");
-    if (std::filesystem::exists(candidate)) {
-      file = candidate;
-      break;
-    }
-  }
-  if (file.empty()) {
-    LOG(WARNING) << "english keylid table not found: " << name << ".tbl";
-    return nullptr;
-  }
-  std::error_code ec;
-  auto mtime = static_cast<long long>(
-      std::filesystem::last_write_time(file, ec).time_since_epoch().count());
-  static std::mutex mutex;
-  static map<string, pair<long long, weak<EnglishKeylid>>> cache;
-  std::lock_guard<std::mutex> lock(mutex);
-  auto& slot = cache[file.u8string()];
-  if (auto keylid = slot.second.lock()) {
-    if (slot.first == mtime)
-      return keylid;
-  }
-  string error;
-  auto keylid = EnglishKeylid::Open(file.string(), &error);
-  if (keylid) {
-    LOG(INFO) << "english keylid: " << file << " (" << keylid->file_size()
-              << " bytes)";
-  } else {
-    LOG(ERROR) << "english keylid: cannot load " << file << ": " << error;
-  }
-  slot = {mtime, keylid};
-  return keylid;
+  return RequireTable<EnglishKeylid>(name, "english keylid");
 }
 
 bool EnglishLexicon::Find(const string& word, double* zipf) const {

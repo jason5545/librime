@@ -549,19 +549,19 @@ an<Translation> TableTranslator::MakeSentence(const string& input,
     string active_input = input.substr(start_pos);
     string active_key = active_input + ' ';
     auto& same_start_pos = graph[start_pos];
-    // lookup dictionaries
-    if (user_dict_ && user_dict_->loaded()) {
+    // lookup dictionaries: `lookup` finds words coded as a prefix of the active
+    // input; prefixes that already have enough (`full`) homographs are skipped
+    auto lookup_prefixes = [&](auto lookup, auto full) {
       for (size_t len = 1; len <= active_input.length(); ++len) {
         size_t consumed_length =
             consume_trailing_delimiters(len, active_input, delimiters_);
         size_t end_pos = start_pos + consumed_length;
         auto& homographs = same_start_pos[end_pos];
-        if (homographs.size() >= max_homographs_)
+        if (full(homographs))
           continue;
         UserDictEntryIterator uter;
         string resume_key;
-        string key = active_input.substr(0, len);
-        user_dict_->LookupWords(&uter, key, false, 0, &resume_key);
+        lookup(&uter, active_input.substr(0, len), &resume_key);
         if (filter_by_charset) {
           uter.AddFilter(CharsetFilter::FilterDictEntry);
         }
@@ -583,41 +583,23 @@ an<Translation> TableTranslator::MakeSentence(const string& input,
             !boost::starts_with(resume_key, active_key))
           break;
       }
+    };
+    if (user_dict_ && user_dict_->loaded()) {
+      lookup_prefixes(
+          [&](UserDictEntryIterator* uter, const string& key, string* resume) {
+            user_dict_->LookupWords(uter, key, false, 0, resume);
+          },
+          [&](const DictEntryList& homographs) {
+            return homographs.size() >= max_homographs_;
+          });
     }
     if (encoder_ && encoder_->loaded()) {
       UnityTableEncoder::AddPrefix(&active_key);
-      for (size_t len = 1; len <= active_input.length(); ++len) {
-        size_t consumed_length =
-            consume_trailing_delimiters(len, active_input, delimiters_);
-        size_t end_pos = start_pos + consumed_length;
-        auto& homographs = same_start_pos[end_pos];
-        if (!homographs.empty())
-          continue;
-        UserDictEntryIterator uter;
-        string resume_key;
-        string key = active_input.substr(0, len);
-        encoder_->LookupPhrases(&uter, key, false, 0, &resume_key);
-        if (filter_by_charset) {
-          uter.AddFilter(CharsetFilter::FilterDictEntry);
-        }
-        if (!uter.exhausted()) {
-          vertices.insert(end_pos);
-          if (start_pos == 0 && max_homographs_ > 1) {
-            UserDictEntryIterator uter_copy(uter);
-            collect_entries(homographs, uter_copy, max_homographs_);
-          } else {
-            collect_entries(homographs, uter, max_homographs_);
-          }
-          if (include_prefix_phrases && start_pos == 0) {
-            // also provide words for manual composition
-            // uter must not be consumed
-            user_phrase_collector[consumed_length] = std::move(uter);
-          }
-        }
-        if (resume_key > active_key &&
-            !boost::starts_with(resume_key, active_key))
-          break;
-      }
+      lookup_prefixes(
+          [&](UserDictEntryIterator* uter, const string& key, string* resume) {
+            encoder_->LookupPhrases(uter, key, false, 0, resume);
+          },
+          [](const DictEntryList& homographs) { return !homographs.empty(); });
     }
     if (dict_ && dict_->loaded()) {
       vector<Prism::Match> matches;

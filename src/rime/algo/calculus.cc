@@ -97,16 +97,7 @@ bool Transliteration::Apply(Spelling* spelling) {
 // Transformation
 
 Calculation* Transformation::Parse(const vector<string>& args) {
-  if (args.size() < 3)
-    return NULL;
-  const string& left(args[1]);
-  const string& right(args[2]);
-  if (left.empty())
-    return NULL;
-  the<Transformation> x(new Transformation);
-  x->pattern_.assign(left);
-  x->replacement_.assign(right);
-  return x.release();
+  return Create<Transformation>(args);
 }
 
 bool Transformation::Apply(Spelling* spelling) {
@@ -144,59 +135,26 @@ bool Erasion::Apply(Spelling* spelling) {
 // Derivation
 
 Calculation* Derivation::Parse(const vector<string>& args) {
-  if (args.size() < 3)
-    return NULL;
-
-  const string& left(args[1]);
-  const string& right(args[2]);
-  if (left.empty())
-    return NULL;
-
   if (args.size() > 3) {
     const string& tag = args[3];
     // 糾錯
-    if (tag == "correction") {
-      the<Correction> x(new Correction);
-      x->pattern_.assign(left);
-      x->replacement_.assign(right);
-      return x.release();
-    }
+    if (tag == "correction")
+      return Create<Correction>(args);
     // 簡拼
-    if (tag == "abbrev") {
-      the<Abbreviation> x(new Abbreviation);
-      x->pattern_.assign(left);
-      x->replacement_.assign(right);
-      return x.release();
-    }
+    if (tag == "abbrev")
+      return Create<Abbreviation>(args);
     // 模糊音
-    if (tag == "fuzz") {
-      the<Fuzzing> x(new Fuzzing);
-      x->pattern_.assign(left);
-      x->replacement_.assign(right);
-      return x.release();
-    }
+    if (tag == "fuzz")
+      return Create<Fuzzing>(args);
     // tag 無法識別, 作爲普通 derive 處理
   }
-
-  the<Derivation> x(new Derivation);
-  x->pattern_.assign(left);
-  x->replacement_.assign(right);
-  return x.release();
+  return Create<Derivation>(args);
 }
 
 // Fuzzing
 
 Calculation* Fuzzing::Parse(const vector<string>& args) {
-  if (args.size() < 3)
-    return NULL;
-  const string& left(args[1]);
-  const string& right(args[2]);
-  if (left.empty())
-    return NULL;
-  the<Fuzzing> x(new Fuzzing);
-  x->pattern_.assign(left);
-  x->replacement_.assign(right);
-  return x.release();
+  return Create<Fuzzing>(args);
 }
 
 bool Fuzzing::Apply(Spelling* spelling) {
@@ -211,16 +169,7 @@ bool Fuzzing::Apply(Spelling* spelling) {
 // Abbreviation
 
 Calculation* Abbreviation::Parse(const vector<string>& args) {
-  if (args.size() < 3)
-    return NULL;
-  const string& left(args[1]);
-  const string& right(args[2]);
-  if (left.empty())
-    return NULL;
-  the<Abbreviation> x(new Abbreviation);
-  x->pattern_.assign(left);
-  x->replacement_.assign(right);
-  return x.release();
+  return Create<Abbreviation>(args);
 }
 
 bool Abbreviation::Apply(Spelling* spelling) {

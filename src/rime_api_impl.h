@@ -22,6 +22,39 @@ using namespace rime;
 
 void rime_declare_module_dependencies();
 
+static Deployer& rime_deployer() {
+  return Service::instance().deployer();
+}
+
+static char* rime_dup_str(const string& s) {
+  char* out = new char[s.length() + 1];
+  std::strcpy(out, s.c_str());
+  return out;
+}
+
+static char* rime_dup_nonempty(const string& s) {
+  return s.empty() ? nullptr : rime_dup_str(s);
+}
+
+template <class R, class F>
+static R with_context(RimeSessionId session_id, R fallback, F&& fn) {
+  an<Session> session(Service::instance().GetSession(session_id));
+  Context* ctx = session ? session->context() : nullptr;
+  return ctx ? fn(session.get(), ctx) : fallback;
+}
+
+template <class F>
+static void with_context_void(RimeSessionId session_id, F&& fn) {
+  if (an<Session> session = Service::instance().GetSession(session_id)) {
+    if (Context* ctx = session->context())
+      fn(session.get(), ctx);
+  }
+}
+
+static Config* as_config(RimeConfig* config, const char* key = "") {
+  return (config && key) ? reinterpret_cast<Config*>(config->ptr) : nullptr;
+}
+
 RIME_DEPRECATED void RimeSetup(RimeTraits* traits) {
   rime_declare_module_dependencies();
 
@@ -56,7 +89,7 @@ RIME_DEPRECATED void RimeInitialize(RimeTraits* traits) {
 }
 
 RIME_DEPRECATED void RimeFinalize() {
-  Service::instance().deployer().JoinMaintenanceThread();
+  rime_deployer().JoinMaintenanceThread();
   Service::instance().StopService();
   Registry::instance().Clear();
   ModuleManager::instance().UnloadModules();
@@ -64,7 +97,7 @@ RIME_DEPRECATED void RimeFinalize() {
 
 RIME_DEPRECATED Bool RimeStartMaintenance(Bool full_check) {
   LoadModules(kDeployerModules);
-  Deployer& deployer(Service::instance().deployer());
+  Deployer& deployer(rime_deployer());
   deployer.RunTask("clean_old_log_files");
   if (!deployer.RunTask("installation_update")) {
     return False;
@@ -93,13 +126,11 @@ RIME_DEPRECATED Bool RimeStartMaintenanceOnWorkspaceChange() {
 }
 
 RIME_DEPRECATED Bool RimeIsMaintenancing() {
-  Deployer& deployer(Service::instance().deployer());
-  return Bool(deployer.IsMaintenanceMode());
+  return Bool(rime_deployer().IsMaintenanceMode());
 }
 
 RIME_DEPRECATED void RimeJoinMaintenanceThread() {
-  Deployer& deployer(Service::instance().deployer());
-  deployer.JoinMaintenanceThread();
+  rime_deployer().JoinMaintenanceThread();
 }
 
 // deployment
@@ -111,12 +142,11 @@ RIME_DEPRECATED void RimeDeployerInitialize(RimeTraits* traits) {
 }
 
 RIME_DEPRECATED Bool RimePrebuildAllSchemas() {
-  Deployer& deployer(Service::instance().deployer());
-  return Bool(deployer.RunTask("prebuild_all_schemas"));
+  return Bool(rime_deployer().RunTask("prebuild_all_schemas"));
 }
 
 RIME_DEPRECATED Bool RimeDeployWorkspace() {
-  Deployer& deployer(Service::instance().deployer());
+  Deployer& deployer(rime_deployer());
   return Bool(deployer.RunTask("installation_update") &&
               deployer.RunTask("workspace_update") &&
               deployer.RunTask("user_dict_upgrade") &&
@@ -124,20 +154,18 @@ RIME_DEPRECATED Bool RimeDeployWorkspace() {
 }
 
 RIME_DEPRECATED Bool RimeDeploySchema(const char* schema_file) {
-  Deployer& deployer(Service::instance().deployer());
-  return Bool(deployer.RunTask("schema_update", path(schema_file)));
+  return Bool(rime_deployer().RunTask("schema_update", path(schema_file)));
 }
 
 RIME_DEPRECATED Bool RimeDeployConfigFile(const char* file_name,
                                           const char* version_key) {
-  Deployer& deployer(Service::instance().deployer());
   TaskInitializer args(make_pair<string, string>(file_name, version_key));
-  return Bool(deployer.RunTask("config_file_update", args));
+  return Bool(rime_deployer().RunTask("config_file_update", args));
 }
 
 RIME_DEPRECATED Bool RimeSyncUserData() {
   Service::instance().CleanupAllSessions();
-  Deployer& deployer(Service::instance().deployer());
+  Deployer& deployer(rime_deployer());
   deployer.ScheduleTask("installation_update");
   deployer.ScheduleTask("backup_config_files");
   deployer.ScheduleTask("user_dict_sync");
@@ -171,38 +199,25 @@ RIME_DEPRECATED void RimeCleanupAllSessions() {
 RIME_DEPRECATED Bool RimeProcessKey(RimeSessionId session_id,
                                     int keycode,
                                     int mask) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return False;
-  return Bool(session->ProcessKey(KeyEvent(keycode, mask)));
+  auto session = Service::instance().GetSession(session_id);
+  return session ? Bool(session->ProcessKey(KeyEvent(keycode, mask))) : False;
 }
 
 RIME_DEPRECATED Bool RimeCommitComposition(RimeSessionId session_id) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return False;
-  return Bool(session->CommitComposition());
+  auto session = Service::instance().GetSession(session_id);
+  return session ? Bool(session->CommitComposition()) : False;
 }
 
 RIME_DEPRECATED void RimeClearComposition(RimeSessionId session_id) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return;
-  session->ClearComposition();
+  if (auto session = Service::instance().GetSession(session_id))
+    session->ClearComposition();
 }
 
 // output
 
 static void rime_candidate_copy(RimeCandidate* dest, const an<Candidate>& src) {
-  dest->text = new char[src->text().length() + 1];
-  std::strcpy(dest->text, src->text().c_str());
-  string comment(src->comment());
-  if (!comment.empty()) {
-    dest->comment = new char[comment.length() + 1];
-    std::strcpy(dest->comment, comment.c_str());
-  } else {
-    dest->comment = nullptr;
-  }
+  dest->text = rime_dup_str(src->text());
+  dest->comment = rime_dup_nonempty(src->comment());
   dest->reserved = nullptr;
 }
 
@@ -211,75 +226,54 @@ RIME_DEPRECATED Bool RimeGetContext(RimeSessionId session_id,
   if (!context || context->data_size <= 0)
     return False;
   RIME_STRUCT_CLEAR(*context);
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return False;
-  Context* ctx = session->context();
-  if (!ctx)
-    return False;
-  if (ctx->IsComposing()) {
-    Preedit preedit = ctx->GetPreedit();
-    context->composition.length = preedit.text.length();
-    context->composition.preedit = new char[preedit.text.length() + 1];
-    std::strcpy(context->composition.preedit, preedit.text.c_str());
-    context->composition.cursor_pos = preedit.caret_pos;
-    context->composition.sel_start = preedit.sel_start;
-    context->composition.sel_end = preedit.sel_end;
-    if (RIME_STRUCT_HAS_MEMBER(*context, context->commit_text_preview)) {
-      string commit_text(ctx->GetCommitTextPreview());
-      if (!commit_text.empty()) {
-        context->commit_text_preview = new char[commit_text.length() + 1];
-        std::strcpy(context->commit_text_preview, commit_text.c_str());
+  return with_context(session_id, False, [&](Session* session, Context* ctx) {
+    if (ctx->IsComposing()) {
+      Preedit preedit = ctx->GetPreedit();
+      context->composition.length = preedit.text.length();
+      context->composition.preedit = rime_dup_str(preedit.text);
+      context->composition.cursor_pos = preedit.caret_pos;
+      context->composition.sel_start = preedit.sel_start;
+      context->composition.sel_end = preedit.sel_end;
+      if (RIME_STRUCT_HAS_MEMBER(*context, context->commit_text_preview)) {
+        context->commit_text_preview =
+            rime_dup_nonempty(ctx->GetCommitTextPreview());
       }
     }
-  }
-  if (ctx->HasMenu()) {
-    Segment& seg(ctx->composition().back());
-    int page_size = 5;
-    Schema* schema = session->schema();
-    if (schema)
-      page_size = schema->page_size();
-    int selected_index = seg.selected_index;
-    int page_no = selected_index / page_size;
-    the<Page> page(seg.menu->CreatePage(page_size, page_no));
-    if (page) {
-      context->menu.page_size = page_size;
-      context->menu.page_no = page_no;
-      context->menu.is_last_page = Bool(page->is_last_page);
-      context->menu.highlighted_candidate_index = selected_index % page_size;
-      int i = 0;
-      context->menu.num_candidates = page->candidates.size();
-      if (ctx->get_option("_hide_candidate")) {
-        context->menu.num_candidates = 0;
-        return True;
-      }
-      context->menu.candidates = new RimeCandidate[page->candidates.size()];
-      for (const an<Candidate>& cand : page->candidates) {
-        RimeCandidate* dest = &context->menu.candidates[i++];
-        rime_candidate_copy(dest, cand);
-      }
-      if (schema) {
-        const string& select_keys(schema->select_keys());
-        if (!select_keys.empty()) {
-          context->menu.select_keys = new char[select_keys.length() + 1];
-          std::strcpy(context->menu.select_keys, select_keys.c_str());
+    if (ctx->HasMenu()) {
+      Segment& seg(ctx->composition().back());
+      Schema* schema = session->schema();
+      int page_size = schema ? schema->page_size() : 5;
+      int selected_index = seg.selected_index;
+      int page_no = selected_index / page_size;
+      if (the<Page> page{seg.menu->CreatePage(page_size, page_no)}) {
+        context->menu.page_size = page_size;
+        context->menu.page_no = page_no;
+        context->menu.is_last_page = Bool(page->is_last_page);
+        context->menu.highlighted_candidate_index = selected_index % page_size;
+        context->menu.num_candidates = page->candidates.size();
+        if (ctx->get_option("_hide_candidate")) {
+          context->menu.num_candidates = 0;
+          return True;
         }
-        Config* config = schema->config();
-        an<ConfigList> select_labels =
-            config->GetList("menu/alternative_select_labels");
-        if (select_labels && (size_t)page_size <= select_labels->size()) {
-          context->select_labels = new char*[page_size];
-          for (size_t i = 0; i < (size_t)page_size; ++i) {
-            an<ConfigValue> value = select_labels->GetValueAt(i);
-            string label = value->str();
-            context->select_labels[i] = new char[label.length() + 1];
-            std::strcpy(context->select_labels[i], label.c_str());
+        context->menu.candidates = new RimeCandidate[page->candidates.size()];
+        int i = 0;
+        for (const an<Candidate>& cand : page->candidates)
+          rime_candidate_copy(&context->menu.candidates[i++], cand);
+        if (schema) {
+          context->menu.select_keys = rime_dup_nonempty(schema->select_keys());
+          an<ConfigList> select_labels =
+              schema->config()->GetList("menu/alternative_select_labels");
+          if (select_labels && (size_t)page_size <= select_labels->size()) {
+            context->select_labels = new char*[page_size];
+            for (size_t j = 0; j < (size_t)page_size; ++j)
+              context->select_labels[j] =
+                  rime_dup_str(select_labels->GetValueAt(j)->str());
           }
         }
       }
     }
-  }
-  return True;
+    return True;
+  });
 }
 
 RIME_DEPRECATED Bool RimeFreeContext(RIME_FLAVORED(RimeContext) * context) {
@@ -311,17 +305,12 @@ RIME_DEPRECATED Bool RimeGetCommit(RimeSessionId session_id,
   if (!commit)
     return False;
   RIME_STRUCT_CLEAR(*commit);
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
+  auto session = Service::instance().GetSession(session_id);
+  if (!session || session->commit_text().empty())
     return False;
-  const string& commit_text(session->commit_text());
-  if (!commit_text.empty()) {
-    commit->text = new char[commit_text.length() + 1];
-    std::strcpy(commit->text, commit_text.c_str());
-    session->ResetCommitText();
-    return True;
-  }
-  return False;
+  commit->text = rime_dup_str(session->commit_text());
+  session->ResetCommitText();
+  return True;
 }
 
 RIME_DEPRECATED Bool RimeFreeCommit(RimeCommit* commit) {
@@ -337,25 +326,21 @@ RIME_DEPRECATED Bool RimeGetStatus(RimeSessionId session_id,
   if (!status || status->data_size <= 0)
     return False;
   RIME_STRUCT_CLEAR(*status);
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return False;
-  Schema* schema = session->schema();
-  Context* ctx = session->context();
-  if (!schema || !ctx)
-    return False;
-  status->schema_id = new char[schema->schema_id().length() + 1];
-  std::strcpy(status->schema_id, schema->schema_id().c_str());
-  status->schema_name = new char[schema->schema_name().length() + 1];
-  std::strcpy(status->schema_name, schema->schema_name().c_str());
-  status->is_disabled = Bool(Service::instance().disabled());
-  status->is_composing = Bool(ctx->IsComposing());
-  status->is_ascii_mode = Bool(ctx->get_option("ascii_mode"));
-  status->is_full_shape = Bool(ctx->get_option("full_shape"));
-  status->is_simplified = Bool(ctx->get_option("simplification"));
-  status->is_traditional = Bool(ctx->get_option("traditional"));
-  status->is_ascii_punct = Bool(ctx->get_option("ascii_punct"));
-  return True;
+  return with_context(session_id, False, [&](Session* session, Context* ctx) {
+    Schema* schema = session->schema();
+    if (!schema)
+      return False;
+    status->schema_id = rime_dup_str(schema->schema_id());
+    status->schema_name = rime_dup_str(schema->schema_name());
+    status->is_disabled = Bool(Service::instance().disabled());
+    status->is_composing = Bool(ctx->IsComposing());
+    status->is_ascii_mode = Bool(ctx->get_option("ascii_mode"));
+    status->is_full_shape = Bool(ctx->get_option("full_shape"));
+    status->is_simplified = Bool(ctx->get_option("simplification"));
+    status->is_traditional = Bool(ctx->get_option("traditional"));
+    status->is_ascii_punct = Bool(ctx->get_option("ascii_punct"));
+    return True;
+  });
 }
 
 RIME_DEPRECATED Bool RimeFreeStatus(RIME_FLAVORED(RimeStatus) * status) {
@@ -375,16 +360,14 @@ RimeCandidateListFromIndex(RimeSessionId session_id,
                            int index) {
   if (!iterator)
     return False;
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return False;
-  Context* ctx = session->context();
-  if (!ctx || !ctx->HasMenu())
-    return False;
-  memset(iterator, 0, sizeof(RimeCandidateListIterator));
-  iterator->ptr = ctx->composition().back().menu.get();
-  iterator->index = index - 1;
-  return True;
+  return with_context(session_id, False, [&](Session*, Context* ctx) {
+    if (!ctx->HasMenu())
+      return False;
+    memset(iterator, 0, sizeof(RimeCandidateListIterator));
+    iterator->ptr = ctx->composition().back().menu.get();
+    iterator->index = index - 1;
+    return True;
+  });
 }
 
 RIME_DEPRECATED Bool
@@ -395,9 +378,7 @@ RimeCandidateListBegin(RimeSessionId session_id,
 
 RIME_DEPRECATED Bool
 RimeCandidateListNext(RimeCandidateListIterator* iterator) {
-  if (!iterator)
-    return False;
-  Menu* menu = reinterpret_cast<Menu*>(iterator->ptr);
+  Menu* menu = iterator ? reinterpret_cast<Menu*>(iterator->ptr) : nullptr;
   if (!menu)
     return False;
   ++iterator->index;
@@ -423,53 +404,35 @@ RIME_DEPRECATED void RimeCandidateListEnd(RimeCandidateListIterator* iterator) {
 RIME_DEPRECATED void RimeSetOption(RimeSessionId session_id,
                                    const char* option,
                                    Bool value) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return;
-  Context* ctx = session->context();
-  if (!ctx)
-    return;
-  ctx->set_option(option, !!value);
+  with_context_void(session_id,
+                    [&](Session*, Context* ctx) { ctx->set_option(option, !!value); });
 }
 
 RIME_DEPRECATED Bool RimeGetOption(RimeSessionId session_id,
                                    const char* option) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return False;
-  Context* ctx = session->context();
-  if (!ctx)
-    return False;
-  return Bool(ctx->get_option(option));
+  return with_context(session_id, False, [&](Session*, Context* ctx) {
+    return Bool(ctx->get_option(option));
+  });
 }
 
 RIME_DEPRECATED void RimeSetProperty(RimeSessionId session_id,
                                      const char* prop,
                                      const char* value) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return;
-  Context* ctx = session->context();
-  if (!ctx)
-    return;
-  ctx->set_property(prop, value);
+  with_context_void(
+      session_id, [&](Session*, Context* ctx) { ctx->set_property(prop, value); });
 }
 
 RIME_DEPRECATED Bool RimeGetProperty(RimeSessionId session_id,
                                      const char* prop,
                                      char* value,
                                      size_t buffer_size) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return False;
-  Context* ctx = session->context();
-  if (!ctx)
-    return False;
-  string str_value(ctx->get_property(prop));
-  if (str_value.empty())
-    return False;
-  strncpy(value, str_value.c_str(), buffer_size);
-  return True;
+  return with_context(session_id, False, [&](Session*, Context* ctx) {
+    string str_value(ctx->get_property(prop));
+    if (str_value.empty())
+      return False;
+    strncpy(value, str_value.c_str(), buffer_size);
+    return True;
+  });
 }
 
 RIME_DEPRECATED Bool RimeGetSchemaList(RimeSchemaList* output) {
@@ -479,28 +442,20 @@ RIME_DEPRECATED Bool RimeGetSchemaList(RimeSchemaList* output) {
   output->list = NULL;
   Schema default_schema;
   Config* config = default_schema.config();
-  if (!config)
-    return False;
-  an<ConfigList> schema_list = config->GetList("schema_list");
+  an<ConfigList> schema_list = config ? config->GetList("schema_list") : nullptr;
   if (!schema_list || schema_list->size() == 0)
     return False;
   output->list = new RimeSchemaListItem[schema_list->size()];
   for (size_t i = 0; i < schema_list->size(); ++i) {
     an<ConfigMap> item = As<ConfigMap>(schema_list->GetAt(i));
-    if (!item)
-      continue;
-    an<ConfigValue> schema_property = item->GetValue("schema");
+    an<ConfigValue> schema_property = item ? item->GetValue("schema") : nullptr;
     if (!schema_property)
       continue;
     const string& schema_id(schema_property->str());
-    RimeSchemaListItem& x(output->list[output->size]);
-    x.schema_id = new char[schema_id.length() + 1];
-    strcpy(x.schema_id, schema_id.c_str());
-    Schema schema(schema_id);
-    x.name = new char[schema.schema_name().length() + 1];
-    strcpy(x.name, schema.schema_name().c_str());
+    RimeSchemaListItem& x(output->list[output->size++]);
+    x.schema_id = rime_dup_str(schema_id);
+    x.name = rime_dup_str(Schema(schema_id).schema_name());
     x.reserved = NULL;
-    ++output->size;
   }
   if (output->size == 0) {
     delete[] output->list;
@@ -527,10 +482,8 @@ RIME_DEPRECATED void RimeFreeSchemaList(RimeSchemaList* schema_list) {
 RIME_DEPRECATED Bool RimeGetCurrentSchema(RimeSessionId session_id,
                                           char* schema_id,
                                           size_t buffer_size) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return False;
-  Schema* schema = session->schema();
+  auto session = Service::instance().GetSession(session_id);
+  Schema* schema = session ? session->schema() : nullptr;
   if (!schema)
     return False;
   strncpy(schema_id, schema->schema_id().c_str(), buffer_size);
@@ -539,9 +492,7 @@ RIME_DEPRECATED Bool RimeGetCurrentSchema(RimeSessionId session_id,
 
 RIME_DEPRECATED Bool RimeSelectSchema(RimeSessionId session_id,
                                       const char* schema_id) {
-  if (!schema_id)
-    return False;
-  an<Session> session(Service::instance().GetSession(session_id));
+  auto session = schema_id ? Service::instance().GetSession(session_id) : nullptr;
   if (!session)
     return False;
   session->ApplySchema(new Schema(schema_id));
@@ -556,9 +507,7 @@ static Bool open_config_in_component(const char* config_component,
   if (!config_id || !config)
     return False;
   Config::Component* cc = Config::Require(config_component);
-  if (!cc)
-    return False;
-  Config* c = cc->Create(config_id);
+  Config* c = cc ? cc->Create(config_id) : nullptr;
   if (!c)
     return False;
   config->ptr = (void*)c;
@@ -579,9 +528,9 @@ RIME_DEPRECATED Bool RimeUserConfigOpen(const char* config_id,
 }
 
 RIME_DEPRECATED Bool RimeConfigClose(RimeConfig* config) {
-  if (!config || !config->ptr)
+  Config* c = as_config(config);
+  if (!c)
     return False;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
   delete c;
   config->ptr = NULL;
   return True;
@@ -590,73 +539,51 @@ RIME_DEPRECATED Bool RimeConfigClose(RimeConfig* config) {
 RIME_DEPRECATED Bool RimeConfigGetBool(RimeConfig* config,
                                        const char* key,
                                        Bool* value) {
-  if (!config || !key || !value)
-    return False;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
+  Config* c = as_config(config, key);
   bool bool_value = false;
-  if (c->GetBool(key, &bool_value)) {
-    *value = Bool(bool_value);
-    return True;
-  }
-  return False;
+  if (!c || !value || !c->GetBool(key, &bool_value))
+    return False;
+  *value = Bool(bool_value);
+  return True;
 }
 
 RIME_DEPRECATED Bool RimeConfigGetInt(RimeConfig* config,
                                       const char* key,
                                       int* value) {
-  if (!config || !key || !value)
-    return False;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  return Bool(c->GetInt(key, value));
+  Config* c = as_config(config, key);
+  return (c && value) ? Bool(c->GetInt(key, value)) : False;
 }
 
 RIME_DEPRECATED Bool RimeConfigGetDouble(RimeConfig* config,
                                          const char* key,
                                          double* value) {
-  if (!config || !key || !value)
-    return False;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  return Bool(c->GetDouble(key, value));
+  Config* c = as_config(config, key);
+  return (c && value) ? Bool(c->GetDouble(key, value)) : False;
 }
 
 RIME_DEPRECATED Bool RimeConfigGetString(RimeConfig* config,
                                          const char* key,
                                          char* value,
                                          size_t buffer_size) {
-  if (!config || !key || !value)
-    return False;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  if (!c)
-    return False;
+  Config* c = as_config(config, key);
   string str_value;
-  if (c->GetString(key, &str_value)) {
-    std::strncpy(value, str_value.c_str(), buffer_size);
-    return True;
-  }
-  return False;
+  if (!c || !value || !c->GetString(key, &str_value))
+    return False;
+  std::strncpy(value, str_value.c_str(), buffer_size);
+  return True;
 }
 
 RIME_DEPRECATED const char* RimeConfigGetCString(RimeConfig* config,
                                                  const char* key) {
-  if (!config || !key)
-    return NULL;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  if (!c)
-    return NULL;
-  if (an<ConfigValue> v = c->GetValue(key)) {
-    return v->str().c_str();
-  }
-  return NULL;
+  Config* c = as_config(config, key);
+  an<ConfigValue> v = c ? c->GetValue(key) : nullptr;
+  return v ? v->str().c_str() : NULL;
 }
 
 RIME_DEPRECATED Bool RimeConfigUpdateSignature(RimeConfig* config,
                                                const char* signer) {
-  if (!config || !signer)
-    return False;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  Deployer& deployer(Service::instance().deployer());
-  Signature sig(signer);
-  return Bool(sig.Sign(c, &deployer));
+  Config* c = as_config(config, signer);
+  return c ? Bool(Signature(signer).Sign(c, &rime_deployer())) : False;
 }
 
 template <class T>
@@ -668,88 +595,73 @@ struct RimeConfigIteratorImpl {
   string path;
   RimeConfigIteratorImpl<T>(T& container, const string& root_path)
       : iter(container.begin()), end(container.end()) {
-    if (root_path.empty() || root_path == "/") {
-      // prefix is empty
-    } else {
+    if (!root_path.empty() && root_path != "/")
       prefix = root_path + "/";
-    }
   }
 };
+
+template <class T, class Getter>
+static Bool config_begin_iter(RimeConfigIterator* iterator,
+                              RimeConfig* config,
+                              const char* key,
+                              void* RimeConfigIterator::*slot,
+                              Getter getter) {
+  if (!iterator || !config || !key)
+    return False;
+  memset(iterator, 0, sizeof(RimeConfigIterator));
+  iterator->index = -1;
+  Config* c = as_config(config, key);
+  an<T> container = c ? getter(c, key) : nullptr;
+  if (!container)
+    return False;
+  iterator->*slot = new RimeConfigIteratorImpl<T>(*container, key);
+  return True;
+}
+
+template <class T, class KeyFn>
+static Bool config_next_iter(RimeConfigIterator* iterator,
+                             void* slot,
+                             KeyFn key_fn) {
+  auto* p = reinterpret_cast<RimeConfigIteratorImpl<T>*>(slot);
+  if (!p)
+    return False;
+  if (++iterator->index > 0)
+    ++p->iter;
+  if (p->iter == p->end)
+    return False;
+  p->key = key_fn(iterator->index, p->iter);
+  p->path = p->prefix + p->key;
+  iterator->key = p->key.c_str();
+  iterator->path = p->path.c_str();
+  return True;
+}
 
 RIME_DEPRECATED Bool RimeConfigBeginList(RimeConfigIterator* iterator,
                                          RimeConfig* config,
                                          const char* key) {
-  if (!iterator || !config || !key)
-    return False;
-  iterator->list = NULL;
-  iterator->map = NULL;
-  iterator->index = -1;
-  iterator->key = NULL;
-  iterator->path = NULL;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  if (!c)
-    return False;
-  an<ConfigList> list = c->GetList(key);
-  if (!list)
-    return False;
-  iterator->list = new RimeConfigIteratorImpl<ConfigList>(*list, key);
-  return True;
+  return config_begin_iter<ConfigList>(
+      iterator, config, key, &RimeConfigIterator::list,
+      [](Config* c, const char* k) { return c->GetList(k); });
 }
 
 RIME_DEPRECATED Bool RimeConfigBeginMap(RimeConfigIterator* iterator,
                                         RimeConfig* config,
                                         const char* key) {
-  if (!iterator || !config || !key)
-    return False;
-  iterator->list = NULL;
-  iterator->map = NULL;
-  iterator->index = -1;
-  iterator->key = NULL;
-  iterator->path = NULL;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  if (!c)
-    return False;
-  an<ConfigMap> m = c->GetMap(key);
-  if (!m)
-    return False;
-  iterator->map = new RimeConfigIteratorImpl<ConfigMap>(*m, key);
-  return True;
+  return config_begin_iter<ConfigMap>(
+      iterator, config, key, &RimeConfigIterator::map,
+      [](Config* c, const char* k) { return c->GetMap(k); });
 }
 
 RIME_DEPRECATED Bool RimeConfigNext(RimeConfigIterator* iterator) {
-  if (!iterator->list && !iterator->map)
-    return False;
   if (iterator->list) {
-    RimeConfigIteratorImpl<ConfigList>* p =
-        reinterpret_cast<RimeConfigIteratorImpl<ConfigList>*>(iterator->list);
-    if (!p)
-      return False;
-    if (++iterator->index > 0)
-      ++p->iter;
-    if (p->iter == p->end)
-      return False;
-    std::ostringstream key;
-    key << "@" << iterator->index;
-    p->key = key.str();
-    p->path = p->prefix + p->key;
-    iterator->key = p->key.c_str();
-    iterator->path = p->path.c_str();
-    return True;
+    return config_next_iter<ConfigList>(
+        iterator, iterator->list,
+        [](int idx, ConfigList::Iterator&) { return "@" + std::to_string(idx); });
   }
   if (iterator->map) {
-    RimeConfigIteratorImpl<ConfigMap>* p =
-        reinterpret_cast<RimeConfigIteratorImpl<ConfigMap>*>(iterator->map);
-    if (!p)
-      return False;
-    if (++iterator->index > 0)
-      ++p->iter;
-    if (p->iter == p->end)
-      return False;
-    p->key = p->iter->first;
-    p->path = p->prefix + p->key;
-    iterator->key = p->key.c_str();
-    iterator->path = p->path.c_str();
-    return True;
+    return config_next_iter<ConfigMap>(
+        iterator, iterator->map,
+        [](int, ConfigMap::Iterator& it) { return it->first; });
   }
   return False;
 }
@@ -757,18 +669,15 @@ RIME_DEPRECATED Bool RimeConfigNext(RimeConfigIterator* iterator) {
 RIME_DEPRECATED void RimeConfigEnd(RimeConfigIterator* iterator) {
   if (!iterator)
     return;
-  if (iterator->list)
-    delete reinterpret_cast<RimeConfigIteratorImpl<ConfigList>*>(
-        iterator->list);
-  if (iterator->map)
-    delete reinterpret_cast<RimeConfigIteratorImpl<ConfigMap>*>(iterator->map);
+  delete reinterpret_cast<RimeConfigIteratorImpl<ConfigList>*>(iterator->list);
+  delete reinterpret_cast<RimeConfigIteratorImpl<ConfigMap>*>(iterator->map);
   memset(iterator, 0, sizeof(RimeConfigIterator));
 }
 
 RIME_DEPRECATED Bool RimeSimulateKeySequence(RimeSessionId session_id,
                                              const char* key_sequence) {
   LOG(INFO) << "simulate key sequence: " << key_sequence;
-  an<Session> session(Service::instance().GetSession(session_id));
+  auto session = Service::instance().GetSession(session_id);
   if (!session)
     return False;
   KeySequence keys;
@@ -776,62 +685,48 @@ RIME_DEPRECATED Bool RimeSimulateKeySequence(RimeSessionId session_id,
     LOG(ERROR) << "error parsing input: '" << key_sequence << "'";
     return False;
   }
-  for (const KeyEvent& key : keys) {
+  for (const KeyEvent& key : keys)
     session->ProcessKey(key);
-  }
   return True;
 }
 
 RIME_DEPRECATED Bool RimeRunTask(const char* task_name) {
-  if (!task_name)
-    return False;
-  Deployer& deployer(Service::instance().deployer());
-  return Bool(deployer.RunTask(task_name));
+  return task_name ? Bool(rime_deployer().RunTask(task_name)) : False;
+}
+
+template <path Deployer::*Dir>
+static const char* get_deployer_dir() {
+  static string string_path;
+  string_path = (rime_deployer().*Dir).string();
+  return string_path.c_str();
 }
 
 RIME_DEPRECATED const char* RimeGetSharedDataDir() {
-  Deployer& deployer(Service::instance().deployer());
-  static string string_path;
-  string_path = deployer.shared_data_dir.string();
-  return string_path.c_str();
+  return get_deployer_dir<&Deployer::shared_data_dir>();
 }
 
 RIME_DEPRECATED const char* RimeGetUserDataDir() {
-  Deployer& deployer(Service::instance().deployer());
-  static string string_path;
-  string_path = deployer.user_data_dir.string();
-  return string_path.c_str();
+  return get_deployer_dir<&Deployer::user_data_dir>();
 }
 
 RIME_DEPRECATED const char* RimeGetPrebuiltDataDir() {
-  Deployer& deployer(Service::instance().deployer());
-  static string string_path;
-  string_path = deployer.prebuilt_data_dir.string();
-  return string_path.c_str();
+  return get_deployer_dir<&Deployer::prebuilt_data_dir>();
 }
 
 RIME_DEPRECATED const char* RimeGetStagingDir() {
-  Deployer& deployer(Service::instance().deployer());
-  static string string_path;
-  string_path = deployer.staging_dir.string();
-  return string_path.c_str();
+  return get_deployer_dir<&Deployer::staging_dir>();
 }
 
 RIME_DEPRECATED const char* RimeGetSyncDir() {
-  Deployer& deployer(Service::instance().deployer());
-  static string string_path;
-  string_path = deployer.sync_dir.string();
-  return string_path.c_str();
+  return get_deployer_dir<&Deployer::sync_dir>();
 }
 
 RIME_DEPRECATED const char* RimeGetUserId() {
-  Deployer& deployer(Service::instance().deployer());
-  return deployer.user_id.c_str();
+  return rime_deployer().user_id.c_str();
 }
 
 RIME_DEPRECATED void RimeGetUserDataSyncDir(char* dir, size_t buffer_size) {
-  Deployer& deployer(Service::instance().deployer());
-  string string_path = deployer.user_data_sync_dir().string();
+  string string_path = rime_deployer().user_data_sync_dir().string();
   strncpy(dir, string_path.c_str(), buffer_size);
 }
 
@@ -844,184 +739,123 @@ RIME_DEPRECATED Bool RimeConfigInit(RimeConfig* config) {
 
 RIME_DEPRECATED Bool RimeConfigLoadString(RimeConfig* config,
                                           const char* yaml) {
-  if (!config || !yaml) {
+  if (!config || !yaml)
     return False;
-  }
-  if (!config->ptr) {
+  if (!config->ptr)
     RimeConfigInit(config);
-  }
-  Config* c = reinterpret_cast<Config*>(config->ptr);
   std::istringstream iss(yaml);
-  return Bool(c->LoadFromStream(iss));
+  return Bool(reinterpret_cast<Config*>(config->ptr)->LoadFromStream(iss));
 }
 
 RIME_DEPRECATED Bool RimeConfigGetItem(RimeConfig* config,
                                        const char* key,
                                        RimeConfig* value) {
-  if (!config || !key || !value)
+  Config* c = as_config(config, key);
+  if (!c || !value)
     return False;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  if (!c)
-    return False;
-  if (!value->ptr) {
+  if (!value->ptr)
     RimeConfigInit(value);
-  }
-  Config* v = reinterpret_cast<Config*>(value->ptr);
-  *v = c->GetItem(key);
+  *reinterpret_cast<Config*>(value->ptr) = c->GetItem(key);
   return True;
 }
 
 RIME_DEPRECATED Bool RimeConfigSetItem(RimeConfig* config,
                                        const char* key,
                                        RimeConfig* value) {
-  if (!config || !key)
-    return False;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
+  Config* c = as_config(config, key);
   if (!c)
     return False;
-  an<ConfigItem> item;
-  if (value) {
-    if (Config* v = reinterpret_cast<Config*>(value->ptr)) {
-      item = v->GetItem("");
-    }
-  }
-  return Bool(c->SetItem(key, item));
+  Config* v = as_config(value);
+  return Bool(c->SetItem(key, v ? v->GetItem("") : an<ConfigItem>()));
 }
 
 RIME_DEPRECATED Bool RimeConfigSetBool(RimeConfig* config,
                                        const char* key,
                                        Bool value) {
-  if (!config || !key)
-    return False;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  if (!c)
-    return False;
-  return c->SetBool(key, value != False);
+  Config* c = as_config(config, key);
+  return c ? Bool(c->SetBool(key, value != False)) : False;
 }
 
 RIME_DEPRECATED Bool RimeConfigSetInt(RimeConfig* config,
                                       const char* key,
                                       int value) {
-  if (!config || !key)
-    return False;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  if (!c)
-    return False;
-  return Bool(c->SetInt(key, value));
+  Config* c = as_config(config, key);
+  return c ? Bool(c->SetInt(key, value)) : False;
 }
 
 RIME_DEPRECATED Bool RimeConfigSetDouble(RimeConfig* config,
                                          const char* key,
                                          double value) {
-  if (!config || !key)
-    return False;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  if (!c)
-    return False;
-  return Bool(c->SetDouble(key, value));
+  Config* c = as_config(config, key);
+  return c ? Bool(c->SetDouble(key, value)) : False;
 }
 
 RIME_DEPRECATED Bool RimeConfigSetString(RimeConfig* config,
                                          const char* key,
                                          const char* value) {
-  if (!config || !key || !value)
-    return False;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  if (!c)
-    return False;
-  return Bool(c->SetString(key, value));
+  Config* c = as_config(config, key);
+  return (c && value) ? Bool(c->SetString(key, value)) : False;
 }
 
 RIME_DEPRECATED Bool RimeConfigClear(RimeConfig* config, const char* key) {
-  if (!config || !key)
-    return False;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  if (!c)
-    return False;
-  return Bool(c->SetItem(key, nullptr));
+  Config* c = as_config(config, key);
+  return c ? Bool(c->SetItem(key, nullptr)) : False;
 }
 
 RIME_DEPRECATED Bool RimeConfigCreateList(RimeConfig* config, const char* key) {
-  if (!config || !key)
-    return False;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  if (!c)
-    return False;
-  return Bool(c->SetItem(key, New<ConfigList>()));
+  Config* c = as_config(config, key);
+  return c ? Bool(c->SetItem(key, New<ConfigList>())) : False;
 }
 
 RIME_DEPRECATED Bool RimeConfigCreateMap(RimeConfig* config, const char* key) {
-  if (!config || !key)
-    return False;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  if (!c)
-    return False;
-  return Bool(c->SetItem(key, New<ConfigMap>()));
+  Config* c = as_config(config, key);
+  return c ? Bool(c->SetItem(key, New<ConfigMap>())) : False;
 }
 
 RIME_DEPRECATED size_t RimeConfigListSize(RimeConfig* config, const char* key) {
-  if (!config || !key)
-    return 0;
-  Config* c = reinterpret_cast<Config*>(config->ptr);
-  if (!c)
-    return 0;
-  if (an<ConfigList> list = c->GetList(key)) {
-    return list->size();
-  }
-  return 0;
+  Config* c = as_config(config, key);
+  an<ConfigList> list = c ? c->GetList(key) : nullptr;
+  return list ? list->size() : 0;
 }
 
 static bool do_with_candidate(RimeSessionId session_id,
                               size_t index,
                               bool (Context::*verb)(size_t index)) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return false;
-  Context* ctx = session->context();
-  if (!ctx)
-    return false;
-  return (ctx->*verb)(index);
+  return with_context(session_id, false,
+                      [&](Session*, Context* ctx) { return (ctx->*verb)(index); });
 }
 
 static bool do_with_candidate_on_current_page(
     RimeSessionId session_id,
     size_t index,
     bool (Context::*verb)(size_t index)) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return false;
-  Context* ctx = session->context();
-  if (!ctx || !ctx->HasMenu())
-    return false;
-  Schema* schema = session->schema();
-  if (!schema)
-    return false;
-  size_t page_size = (size_t)schema->page_size();
-  if (index >= page_size)
-    return false;
-  const auto& seg(ctx->composition().back());
-  size_t page_start = seg.selected_index / page_size * page_size;
-  return (ctx->*verb)(page_start + index);
+  return with_context(session_id, false, [&](Session* session, Context* ctx) {
+    Schema* schema = ctx->HasMenu() ? session->schema() : nullptr;
+    if (!schema)
+      return false;
+    size_t page_size = (size_t)schema->page_size();
+    if (index >= page_size)
+      return false;
+    size_t page_start =
+        ctx->composition().back().selected_index / page_size * page_size;
+    return (ctx->*verb)(page_start + index);
+  });
 }
 
 static Bool RimeChangePage(RimeSessionId session_id, Bool backward) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return False;
-  Context* ctx = session->context();
-  if (!ctx || !ctx->HasMenu())
-    return False;
-  Schema* schema = session->schema();
-  if (!schema)
-    return False;
-  size_t page_size = (size_t)schema->page_size();
-  auto& seg(ctx->composition().back());
-  size_t current_index = seg.selected_index;
-  size_t index =
-      backward ? (current_index <= page_size ? 0 : current_index - page_size)
-               : (current_index + page_size);
-  seg.tags.insert("paging");
-  return Bool(ctx->Highlight(index));
+  return with_context(session_id, False, [&](Session* session, Context* ctx) {
+    Schema* schema = ctx->HasMenu() ? session->schema() : nullptr;
+    if (!schema)
+      return False;
+    size_t page_size = (size_t)schema->page_size();
+    auto& seg(ctx->composition().back());
+    size_t current_index = seg.selected_index;
+    size_t index =
+        backward ? (current_index <= page_size ? 0 : current_index - page_size)
+                 : (current_index + page_size);
+    seg.tags.insert("paging");
+    return Bool(ctx->Highlight(index));
+  });
 }
 
 static Bool RimeHighlightCandidate(RimeSessionId session_id, size_t index) {
@@ -1057,58 +891,38 @@ RIME_DEPRECATED Bool RimeDeleteCandidateOnCurrentPage(RimeSessionId session_id,
 }
 
 static const char* RimeGetInput(RimeSessionId session_id) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return NULL;
-  Context* ctx = session->context();
-  if (!ctx)
-    return NULL;
-  return ctx->input().c_str();
+  return with_context(session_id, (const char*)NULL,
+                      [](Session*, Context* ctx) { return ctx->input().c_str(); });
 }
 
 RIME_DEPRECATED Bool RimeSetInput(RimeSessionId session_id, const char* input) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return False;
-  Context* ctx = session->context();
-  if (!ctx)
-    return False;
-  ctx->set_input(input);
-  return True;
+  return with_context(session_id, False, [&](Session*, Context* ctx) {
+    ctx->set_input(input);
+    return True;
+  });
 }
 
 static size_t RimeGetCaretPos(RimeSessionId session_id) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return 0;
-  Context* ctx = session->context();
-  if (!ctx)
-    return 0;
-  return ctx->caret_pos();
+  return with_context(session_id, (size_t)0,
+                      [](Session*, Context* ctx) { return ctx->caret_pos(); });
 }
 
 static void RimeSetCaretPos(RimeSessionId session_id, size_t caret_pos) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return;
-  Context* ctx = session->context();
-  if (!ctx)
-    return;
-  return ctx->set_caret_pos(caret_pos);
+  with_context_void(session_id, [&](Session*, Context* ctx) {
+    ctx->set_caret_pos(caret_pos);
+  });
 }
 
 static RimeStringSlice RimeGetStateLabelAbbreviated(RimeSessionId session_id,
                                                     const char* option_name,
                                                     Bool state,
                                                     Bool abbreviated) {
-  an<Session> session(Service::instance().GetSession(session_id));
-  if (!session)
-    return {nullptr, 0};
-  Config* config = session->schema()->config();
+  auto session = Service::instance().GetSession(session_id);
+  Config* config = session ? session->schema()->config() : nullptr;
   if (!config)
     return {nullptr, 0};
-  Switches switches(config);
-  StringSlice label = switches.GetStateLabel(option_name, state, abbreviated);
+  StringSlice label =
+      Switches(config).GetStateLabel(option_name, state, abbreviated);
   return {label.str, label.length};
 }
 

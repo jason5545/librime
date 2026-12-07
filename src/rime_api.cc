@@ -46,30 +46,29 @@ RIME_API RimeModule* RimeFindModule(const char* module_name) {
   return ModuleManager::instance().Find(module_name);
 }
 
-void RimeGetSharedDataDirSecure(char* dir, size_t buffer_size) {
-  string string_path = Service::instance().deployer().shared_data_dir.string();
+static void copy_dir(char* dir, size_t buffer_size, const path& p) {
+  string string_path = p.string();
   strncpy(dir, string_path.c_str(), buffer_size);
+}
+
+void RimeGetSharedDataDirSecure(char* dir, size_t buffer_size) {
+  copy_dir(dir, buffer_size, Service::instance().deployer().shared_data_dir);
 }
 
 void RimeGetUserDataDirSecure(char* dir, size_t buffer_size) {
-  string string_path = Service::instance().deployer().user_data_dir.string();
-  strncpy(dir, string_path.c_str(), buffer_size);
+  copy_dir(dir, buffer_size, Service::instance().deployer().user_data_dir);
 }
 
 void RimeGetPrebuiltDataDirSecure(char* dir, size_t buffer_size) {
-  string string_path =
-      Service::instance().deployer().prebuilt_data_dir.string();
-  strncpy(dir, string_path.c_str(), buffer_size);
+  copy_dir(dir, buffer_size, Service::instance().deployer().prebuilt_data_dir);
 }
 
 void RimeGetStagingDirSecure(char* dir, size_t buffer_size) {
-  string string_path = Service::instance().deployer().staging_dir.string();
-  strncpy(dir, string_path.c_str(), buffer_size);
+  copy_dir(dir, buffer_size, Service::instance().deployer().staging_dir);
 }
 
 void RimeGetSyncDirSecure(char* dir, size_t buffer_size) {
-  string string_path = Service::instance().deployer().sync_dir.string();
-  strncpy(dir, string_path.c_str(), buffer_size);
+  copy_dir(dir, buffer_size, Service::instance().deployer().sync_dir);
 }
 
 const char* RimeGetVersion() {

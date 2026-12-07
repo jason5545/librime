@@ -9,6 +9,27 @@
 
 using namespace rime;
 
+static CustomSettings* as_custom(RimeCustomSettings* s) {
+  return reinterpret_cast<CustomSettings*>(s);
+}
+
+static SwitcherSettings* as_switcher(RimeSwitcherSettings* s) {
+  return reinterpret_cast<SwitcherSettings*>(s);
+}
+
+template <class T>
+static Bool customize_value(RimeCustomSettings* settings,
+                            const char* key,
+                            T value) {
+  return Bool(as_custom(settings)->Customize(key, New<ConfigValue>(value)));
+}
+
+template <string SchemaInfo::*Field>
+static const char* schema_info_field(RimeSchemaInfo* info) {
+  auto* si = reinterpret_cast<SchemaInfo*>(info);
+  return (si && !(si->*Field).empty()) ? (si->*Field).c_str() : NULL;
+}
+
 static RimeCustomSettings* rime_levers_custom_settings_init(
     const char* config_id,
     const char* generator_id) {
@@ -17,75 +38,62 @@ static RimeCustomSettings* rime_levers_custom_settings_init(
 }
 
 static void rime_levers_custom_settings_destroy(RimeCustomSettings* settings) {
-  delete reinterpret_cast<CustomSettings*>(settings);
+  delete as_custom(settings);
 }
 
 static Bool rime_levers_load_settings(RimeCustomSettings* settings) {
-  return Bool(reinterpret_cast<CustomSettings*>(settings)->Load());
+  return Bool(as_custom(settings)->Load());
 }
 
 static Bool rime_levers_save_settings(RimeCustomSettings* settings) {
-  return Bool(reinterpret_cast<CustomSettings*>(settings)->Save());
+  return Bool(as_custom(settings)->Save());
 }
 
 static Bool rime_levers_customize_bool(RimeCustomSettings* settings,
                                        const char* key,
                                        Bool value) {
-  an<ConfigItem> item = New<ConfigValue>(bool(value));
-  auto custom_settings = reinterpret_cast<CustomSettings*>(settings);
-  return custom_settings->Customize(key, item);
+  return customize_value(settings, key, bool(value));
 }
 
 static Bool rime_levers_customize_int(RimeCustomSettings* settings,
                                       const char* key,
                                       int value) {
-  an<ConfigItem> item = New<ConfigValue>(value);
-  auto custom_settings = reinterpret_cast<CustomSettings*>(settings);
-  return custom_settings->Customize(key, item);
+  return customize_value(settings, key, value);
 }
 
 static Bool rime_levers_customize_double(RimeCustomSettings* settings,
                                          const char* key,
                                          double value) {
-  an<ConfigItem> item = New<ConfigValue>(value);
-  auto custom_settings = reinterpret_cast<CustomSettings*>(settings);
-  return custom_settings->Customize(key, item);
+  return customize_value(settings, key, value);
 }
 
 static Bool rime_levers_customize_string(RimeCustomSettings* settings,
                                          const char* key,
                                          const char* value) {
-  an<ConfigItem> item = New<ConfigValue>(value);
-  auto custom_settings = reinterpret_cast<CustomSettings*>(settings);
-  return custom_settings->Customize(key, item);
+  return customize_value(settings, key, value);
 }
 
 static Bool rime_levers_customize_item(RimeCustomSettings* settings,
                                        const char* key,
                                        RimeConfig* value) {
-  an<ConfigItem> item;
-  if (value) {
-    if (Config* v = reinterpret_cast<Config*>(value->ptr)) {
-      item = v->GetItem("");
-    }
-  }
-  auto custom_settings = reinterpret_cast<CustomSettings*>(settings);
-  return custom_settings->Customize(key, item);
+  Config* v = value ? reinterpret_cast<Config*>(value->ptr) : nullptr;
+  return Bool(
+      as_custom(settings)->Customize(key, v ? v->GetItem("") : an<ConfigItem>()));
 }
 
 static Bool rime_levers_is_first_run(RimeCustomSettings* settings) {
-  return reinterpret_cast<CustomSettings*>(settings)->IsFirstRun();
+  return Bool(as_custom(settings)->IsFirstRun());
 }
 
 static Bool rime_levers_settings_is_modified(RimeCustomSettings* settings) {
-  return reinterpret_cast<CustomSettings*>(settings)->modified();
+  return Bool(as_custom(settings)->modified());
 }
 
 static Bool rime_levers_settings_get_config(RimeCustomSettings* settings,
                                             RimeConfig* config) {
   if (!config)
     return False;
-  config->ptr = reinterpret_cast<CustomSettings*>(settings)->config();
+  config->ptr = as_custom(settings)->config();
   return Bool(!!config->ptr);
 }
 
@@ -94,43 +102,37 @@ static RimeSwitcherSettings* rime_levers_switcher_settings_init() {
       new SwitcherSettings(&Service::instance().deployer()));
 }
 
+template <class Vec, class Fill>
+static Bool fill_schema_list(const Vec& src, RimeSchemaList* list, Fill fill) {
+  list->size = 0;
+  list->list = NULL;
+  if (src.empty())
+    return False;
+  list->list = new RimeSchemaListItem[src.size()];
+  for (const auto& elem : src)
+    fill(elem, list->list[list->size++]);
+  return True;
+}
+
 static Bool rime_levers_get_available_schema_list(
     RimeSwitcherSettings* settings,
     RimeSchemaList* list) {
-  auto ss = reinterpret_cast<SwitcherSettings*>(settings);
-  list->size = 0;
-  list->list = NULL;
-  if (ss->available().empty()) {
-    return False;
-  }
-  list->list = new RimeSchemaListItem[ss->available().size()];
-  for (const auto& info : ss->available()) {
-    auto& item(list->list[list->size]);
-    item.schema_id = const_cast<char*>(info.schema_id.c_str());
-    item.name = const_cast<char*>(info.name.c_str());
-    item.reserved = const_cast<SchemaInfo*>(&info);
-    ++list->size;
-  }
-  return True;
+  return fill_schema_list(
+      as_switcher(settings)->available(), list,
+      [](const SchemaInfo& info, RimeSchemaListItem& item) {
+        item = {const_cast<char*>(info.schema_id.c_str()),
+                const_cast<char*>(info.name.c_str()),
+                const_cast<SchemaInfo*>(&info)};
+      });
 }
 
 static Bool rime_levers_get_selected_schema_list(RimeSwitcherSettings* settings,
                                                  RimeSchemaList* list) {
-  auto ss = reinterpret_cast<SwitcherSettings*>(settings);
-  list->size = 0;
-  list->list = NULL;
-  if (ss->selection().empty()) {
-    return False;
-  }
-  list->list = new RimeSchemaListItem[ss->selection().size()];
-  for (const string& schema_id : ss->selection()) {
-    auto& item(list->list[list->size]);
-    item.schema_id = const_cast<char*>(schema_id.c_str());
-    item.name = NULL;
-    item.reserved = NULL;
-    ++list->size;
-  }
-  return True;
+  return fill_schema_list(
+      as_switcher(settings)->selection(), list,
+      [](const string& schema_id, RimeSchemaListItem& item) {
+        item = {const_cast<char*>(schema_id.c_str()), NULL, NULL};
+      });
 }
 
 static void rime_levers_schema_list_destroy(RimeSchemaList* list) {
@@ -139,61 +141,26 @@ static void rime_levers_schema_list_destroy(RimeSchemaList* list) {
   list->list = NULL;
 }
 
-static const char* rime_levers_get_schema_id(RimeSchemaInfo* info) {
-  auto si = reinterpret_cast<SchemaInfo*>(info);
-  return si && !si->schema_id.empty() ? si->schema_id.c_str() : NULL;
-}
-
-static const char* rime_levers_get_schema_name(RimeSchemaInfo* info) {
-  auto si = reinterpret_cast<SchemaInfo*>(info);
-  return si && !si->name.empty() ? si->name.c_str() : NULL;
-}
-
-static const char* rime_levers_get_schema_version(RimeSchemaInfo* info) {
-  auto si = reinterpret_cast<SchemaInfo*>(info);
-  return si && !si->version.empty() ? si->version.c_str() : NULL;
-}
-static const char* rime_levers_get_schema_author(RimeSchemaInfo* info) {
-  auto si = reinterpret_cast<SchemaInfo*>(info);
-  return si && !si->author.empty() ? si->author.c_str() : NULL;
-}
-
-static const char* rime_levers_get_schema_description(RimeSchemaInfo* info) {
-  auto si = reinterpret_cast<SchemaInfo*>(info);
-  return si && !si->description.empty() ? si->description.c_str() : NULL;
-}
-
-static const char* rime_levers_get_schema_file_path(RimeSchemaInfo* info) {
-  auto si = reinterpret_cast<SchemaInfo*>(info);
-  return si && !si->file_path.empty() ? si->file_path.c_str() : NULL;
-}
-
 static Bool rime_levers_select_schemas(RimeSwitcherSettings* settings,
                                        const char* schema_id_list[],
                                        int count) {
-  auto ss = reinterpret_cast<SwitcherSettings*>(settings);
-  SwitcherSettings::Selection selection;
-  for (int i = 0; i < count; ++i) {
-    selection.push_back(schema_id_list[i]);
-  }
-  return ss->Select(selection);
+  SwitcherSettings::Selection selection(schema_id_list, schema_id_list + count);
+  return Bool(as_switcher(settings)->Select(selection));
 }
 
 static const char* rime_levers_get_hotkeys(RimeSwitcherSettings* settings) {
-  auto ss = reinterpret_cast<SwitcherSettings*>(settings);
-  return !ss->hotkeys().empty() ? ss->hotkeys().c_str() : NULL;
+  const string& hotkeys = as_switcher(settings)->hotkeys();
+  return hotkeys.empty() ? NULL : hotkeys.c_str();
 }
 
 static Bool rime_levers_set_hotkeys(RimeSwitcherSettings* settings,
                                     const char* hotkeys) {
-  auto ss = reinterpret_cast<SwitcherSettings*>(settings);
-  return Bool(ss->SetHotkeys(hotkeys));
+  return Bool(as_switcher(settings)->SetHotkeys(hotkeys));
 }
 
 static Bool rime_levers_user_dict_iterator_init(RimeUserDictIterator* iter) {
-  UserDictManager mgr(&Service::instance().deployer());
   UserDictList* list = new UserDictList;
-  mgr.GetUserDictList(list);
+  UserDictManager(&Service::instance().deployer()).GetUserDictList(list);
   if (list->empty()) {
     delete list;
     return False;
@@ -211,32 +178,28 @@ static void rime_levers_user_dict_iterator_destroy(RimeUserDictIterator* iter) {
 
 static const char* rime_levers_next_user_dict(RimeUserDictIterator* iter) {
   auto list = reinterpret_cast<UserDictList*>(iter->ptr);
-  if (!list || iter->i >= list->size()) {
-    return NULL;
-  }
-  return (*list)[iter->i++].c_str();
+  return (list && iter->i < list->size()) ? (*list)[iter->i++].c_str() : NULL;
 }
 
 static Bool rime_levers_backup_user_dict(const char* dict_name) {
-  UserDictManager mgr(&Service::instance().deployer());
-  return Bool(mgr.Backup(dict_name));
+  return Bool(UserDictManager(&Service::instance().deployer()).Backup(dict_name));
 }
 
 static Bool rime_levers_restore_user_dict(const char* snapshot_file) {
-  UserDictManager mgr(&Service::instance().deployer());
-  return Bool(mgr.Restore(path(snapshot_file)));
+  return Bool(
+      UserDictManager(&Service::instance().deployer()).Restore(path(snapshot_file)));
 }
 
 static int rime_levers_export_user_dict(const char* dict_name,
                                         const char* text_file) {
-  UserDictManager mgr(&Service::instance().deployer());
-  return mgr.Export(dict_name, path(text_file));
+  return UserDictManager(&Service::instance().deployer())
+      .Export(dict_name, path(text_file));
 }
 
 static int rime_levers_import_user_dict(const char* dict_name,
                                         const char* text_file) {
-  UserDictManager mgr(&Service::instance().deployer());
-  return mgr.Import(dict_name, path(text_file));
+  return UserDictManager(&Service::instance().deployer())
+      .Import(dict_name, path(text_file));
 }
 
 static RimeCustomApi* RIME_FLAVORED(rime_levers_get_api)() {
@@ -258,12 +221,12 @@ static RimeCustomApi* RIME_FLAVORED(rime_levers_get_api)() {
     s_api.get_available_schema_list = rime_levers_get_available_schema_list;
     s_api.get_selected_schema_list = rime_levers_get_selected_schema_list;
     s_api.schema_list_destroy = rime_levers_schema_list_destroy;
-    s_api.get_schema_id = rime_levers_get_schema_id;
-    s_api.get_schema_name = rime_levers_get_schema_name;
-    s_api.get_schema_version = rime_levers_get_schema_version;
-    s_api.get_schema_author = rime_levers_get_schema_author;
-    s_api.get_schema_description = rime_levers_get_schema_description;
-    s_api.get_schema_file_path = rime_levers_get_schema_file_path;
+    s_api.get_schema_id = schema_info_field<&SchemaInfo::schema_id>;
+    s_api.get_schema_name = schema_info_field<&SchemaInfo::name>;
+    s_api.get_schema_version = schema_info_field<&SchemaInfo::version>;
+    s_api.get_schema_author = schema_info_field<&SchemaInfo::author>;
+    s_api.get_schema_description = schema_info_field<&SchemaInfo::description>;
+    s_api.get_schema_file_path = schema_info_field<&SchemaInfo::file_path>;
     s_api.select_schemas = rime_levers_select_schemas;
     s_api.get_hotkeys = rime_levers_get_hotkeys;
     s_api.set_hotkeys = rime_levers_set_hotkeys;

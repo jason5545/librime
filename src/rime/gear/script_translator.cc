@@ -7,7 +7,6 @@
 // 2011-07-10 GONG Chen <chen.sst@gmail.com>
 //
 #include <algorithm>
-#include <stack>
 #include <cmath>
 #include <boost/algorithm/string/join.hpp>
 #include <boost/range/adaptor/reversed.hpp>
@@ -165,54 +164,45 @@ class TypingStyleTracker {
 
 namespace {
 
-struct SyllabifyTask {
-  const Code& code;
-  const SyllableGraph& graph;
-  size_t target_pos;
-  function<void(SyllabifyTask* task,
-                size_t depth,
-                size_t current_pos,
-                size_t next_pos)>
-      push;
-  function<void(SyllabifyTask* task, size_t depth)> pop;
-  // 蓬萊 0082：學習紀錄靠同音節的輕聲／其他聲調查到的詞（UserDictionary::ToneSiblings），碼裡的音節不在邊上，
-  // 對不上時改找同一組的音節。edge_id 是 push 時這一層實際走的邊上的音節（找邊的屬性用它，不用 code[depth]）
-  UserDictionary* tones = nullptr;
-  SyllableId edge_id = -1;
+// 一個詞的碼在音節圖上走的一步：這個音節的邊（起點、終點、邊上的音節和它的屬性）
+struct PathEdge {
+  size_t start;
+  size_t end;
+  SyllableId id;
+  const EdgeProperties* props;
 };
 
-static bool syllabify_dfs(SyllabifyTask* task,
-                          size_t depth,
-                          size_t current_pos) {
-  if (depth == task->code.size()) {
-    return current_pos == task->target_pos;
-  }
-  SyllableId syllable_id = task->code.at(depth);
-  auto z = task->graph.edges.find(current_pos);
-  if (z == task->graph.edges.end())
+// 照 code 從 pos 走到 target，同一個起點先試長的拼法（favor longer spellings）；走得到時 path 是每個音節走的邊。
+// 蓬萊 0082：學習紀錄靠同音節的輕聲／其他聲調查到的詞（UserDictionary::ToneSiblings），碼裡的音節不在邊上，
+// 對不上時改找同一組的音節，path 記的是邊上實際的那個音節
+bool FindCodePath(const SyllableGraph& graph,
+                  const Code& code,
+                  UserDictionary* tones,
+                  size_t pos,
+                  size_t target,
+                  vector<PathEdge>* path) {
+  if (path->size() == code.size())
+    return pos == target;
+  auto z = graph.edges.find(pos);
+  if (z == graph.edges.end())
     return false;
-  // favor longer spellings
+  SyllableId syllable_id = code.at(path->size());
   for (const auto& y : boost::adaptors::reverse(z->second)) {
-    size_t end_vertex_pos = y.first;
-    if (end_vertex_pos > task->target_pos)
+    if (y.first > target)
       continue;
     auto x = y.second.find(syllable_id);
-    SyllableId on_edge = syllable_id;
-    if (x == y.second.end() && task->tones) {
-      for (SyllableId sibling : task->tones->ToneSiblings(syllable_id)) {
+    if (x == y.second.end() && tones) {
+      for (SyllableId sibling : tones->ToneSiblings(syllable_id)) {
         x = y.second.find(sibling);
-        if (x != y.second.end()) {
-          on_edge = sibling;
+        if (x != y.second.end())
           break;
-        }
       }
     }
     if (x != y.second.end()) {
-      task->edge_id = on_edge;
-      task->push(task, depth, current_pos, end_vertex_pos);
-      if (syllabify_dfs(task, depth + 1, end_vertex_pos))
+      path->push_back({pos, y.first, x->first, &x->second});
+      if (FindCodePath(graph, code, tones, y.first, target, path))
         return true;
-      task->pop(task, depth);
+      path->pop_back();
     }
   }
   return false;
@@ -253,6 +243,15 @@ class ScriptSyllabifier : public PhraseSyllabifier {
                 bool untoned_only = false) const;
 
   const SyllableGraph& syllable_graph() const { return syllable_graph_; }
+  // 這個碼在音節圖上從 from 走到 to（相對這段輸入的位置）每個音節走的邊；走不到回傳 false
+  bool FindPath(const Code& code,
+                size_t from,
+                size_t to,
+                vector<PathEdge>* path) const {
+    return FindCodePath(syllable_graph_, code,
+                        translator_ ? translator_->user_dict() : nullptr, from,
+                        to, path);
+  }
   // 蓬萊：建過幾次圖（ScriptTranslation::MainRow 的備忘照它判斷音節圖換過沒有）
   size_t build_count() const { return build_count_; }
 
@@ -327,6 +326,10 @@ class ScriptTranslation : public Translation {
                                    const an<DictEntry>& first,
                                    size_t first_end,
                                    const string& preceding_text);
+  // 這張詞圖最通順的一句：跟這段輸入出整句時同一個做法（整句候選數一樣，beam 寬度才一樣）；組不出來是空的
+  an<Sentence> BestSentence(const WordGraph& graph,
+                            size_t total_length,
+                            const string& preceding_text);
   // 換成 alternative 的條件：有分數，而且比 base 多贏 penalty 以上（base 到不了結尾時有分數就換）
   static bool PreferSplit(std::optional<double> base,
                           std::optional<double> alternative,
@@ -610,26 +613,34 @@ struct SentenceCache {
 
 namespace {
 
-bool same_edge(const EdgeProperties& a, const EdgeProperties& b) {
-  return a.type == b.type && a.end_pos == b.end_pos &&
+// 兩條邊相同：b 的位置都平移 offset 之後跟 a 逐欄位相同
+bool same_edge(const EdgeProperties& a,
+               const EdgeProperties& b,
+               size_t offset) {
+  const auto& p = a.ambiguous_source_positions;
+  const auto& q = b.ambiguous_source_positions;
+  return a.type == b.type && a.end_pos == b.end_pos + offset &&
          a.credibility == b.credibility && a.tips == b.tips &&
          a.is_correction == b.is_correction &&
-         a.ambiguous_source_positions == b.ambiguous_source_positions;
+         std::equal(p.begin(), p.end(), q.begin(), q.end(),
+                    [offset](size_t u, size_t v) { return u == v + offset; });
 }
 
-bool same_edges(const EndVertexMap& a, const EndVertexMap& b) {
-  if (a.size() != b.size())
-    return false;
-  for (auto i = a.begin(), j = b.begin(); i != a.end(); ++i, ++j) {
-    if (i->first != j->first || i->second.size() != j->second.size())
-      return false;
-    for (auto k = i->second.begin(), l = j->second.begin();
-         k != i->second.end(); ++k, ++l) {
-      if (k->first != l->first || !same_edge(k->second, l->second))
-        return false;
-    }
-  }
-  return true;
+// 同一個起點出去的邊（終點、音節、每個欄位）相同，b 的位置都平移 offset
+bool same_edges(const EndVertexMap& a,
+                const EndVertexMap& b,
+                size_t offset = 0) {
+  return std::equal(
+      a.begin(), a.end(), b.begin(), b.end(),
+      [offset](const auto& i, const auto& j) {
+        return i.first == j.first + offset &&
+               std::equal(i.second.begin(), i.second.end(), j.second.begin(),
+                          j.second.end(),
+                          [offset](const auto& k, const auto& l) {
+                            return k.first == l.first &&
+                                   same_edge(k.second, l.second, offset);
+                          });
+      });
 }
 
 // 新舊音節圖第一個不同的位置：從那個位置出去的邊不同，或到了任一邊的結尾（interpreted_length）。
@@ -665,31 +676,9 @@ bool same_suffix_graph(const SyllableGraph& a,
   auto i = a.edges.lower_bound(offset);
   auto j = b.edges.begin();
   for (; i != a.edges.end() && j != b.edges.end(); ++i, ++j) {
-    if (i->first != j->first + offset || i->second.size() != j->second.size())
+    if (i->first != j->first + offset ||
+        !same_edges(i->second, j->second, offset))
       return false;
-    for (auto k = i->second.begin(), l = j->second.begin();
-         k != i->second.end(); ++k, ++l) {
-      if (k->first != l->first + offset || k->second.size() != l->second.size())
-        return false;
-      for (auto s = k->second.begin(), t = l->second.begin();
-           s != k->second.end(); ++s, ++t) {
-        const EdgeProperties& e = s->second;
-        const EdgeProperties& f = t->second;
-        if (s->first != t->first || e.type != f.type ||
-            e.end_pos != f.end_pos + offset ||
-            e.credibility != f.credibility || e.tips != f.tips ||
-            e.is_correction != f.is_correction ||
-            e.ambiguous_source_positions.size() !=
-                f.ambiguous_source_positions.size())
-          return false;
-        for (auto u = e.ambiguous_source_positions.begin(),
-                  v = f.ambiguous_source_positions.begin();
-             u != e.ambiguous_source_positions.end(); ++u, ++v) {
-          if (*u != *v + offset)
-            return false;
-        }
-      }
-    }
   }
   return i == a.edges.end() && j == b.edges.end();
 }
@@ -704,13 +693,10 @@ bool same_entry(const DictEntry& a, const DictEntry& b) {
 }
 
 bool same_entries(const DictEntryList& a, const DictEntryList& b) {
-  if (a.size() != b.size())
-    return false;
-  for (size_t i = 0; i < a.size(); ++i) {
-    if (a[i] != b[i] && !same_entry(*a[i], *b[i]))
-      return false;
-  }
-  return true;
+  return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                    [](const an<DictEntry>& x, const an<DictEntry>& y) {
+                      return x == y || same_entry(*x, *y);
+                    });
 }
 
 // 兩份 rows（起點 → 終點 → 詞條）裡，終點 ≤ R 的每一格（有沒有這一格、詞條逐欄位）都相同的最大 R
@@ -911,17 +897,13 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
       LOG(INFO) << "user_scoring mode=" << sc.mode << " recency=" << sc.recency
                 << " unit=" << sc.unit << " prior_weight=" << sc.prior_weight;
     }
-  }
-  // 蓬萊：開頭是這幾個鍵、後面不是聲調鍵時，整段照按鍵原字排第一（大千的 / 是 ㄥ，ㄥ 開頭的音節只有「鞥」，
-  // 組不成中文；要的是斜線指令 /loop）。空字串＝關
-  if (Config* config = engine_->schema()->config()) {
+    // 蓬萊：開頭是這幾個鍵、後面不是聲調鍵時，整段照按鍵原字排第一（大千的 / 是 ㄥ，ㄥ 開頭的音節只有「鞥」，
+    // 組不成中文；要的是斜線指令 /loop）。空字串＝關
     if (config->GetString(name_space_ + "/raw_lead_keys", &raw_lead_keys_) &&
         !raw_lead_keys_.empty())
       config->GetString("speller/finals", &speller_finals_);
-  }
-  // 蓬萊：忘掉上一筆。輸入剛好是 forget_last_code 時第一候選是「〔忘掉：上一筆〕」，
-  // 選它（空白鍵、Shift+1）或送出它（Return）就刪掉上一筆送出寫進的學習紀錄，不送出文字
-  if (Config* config = engine_->schema()->config()) {
+    // 蓬萊：忘掉上一筆。輸入剛好是 forget_last_code 時第一候選是「〔忘掉：上一筆〕」，
+    // 選它（空白鍵、Shift+1）或送出它（Return）就刪掉上一筆送出寫進的學習紀錄，不送出文字
     if (config->GetString(name_space_ + "/forget_last_code",
                           &forget_last_code_) &&
         !forget_last_code_.empty()) {
@@ -934,9 +916,7 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
       forget_select_connection_ = ctx->select_notifier().connect(
           [this](Context* ctx) { OnSelectForForget(ctx); });
     }
-  }
-  // 蓬萊：候選排序（docs/optimization.md 第 4 項第 1 條）
-  if (Config* config = engine_->schema()->config()) {
+    // 蓬萊：候選排序（docs/optimization.md 第 4 項第 1 條）
     config->GetInt(name_space_ + "/long_phrase_quota", &long_phrase_quota_);
     config->GetInt(name_space_ + "/recent_phrase_max", &recent_phrase_max_);
     config->GetInt(name_space_ + "/recent_phrase_window",
@@ -949,9 +929,7 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
                    &short_sentence_position_);
     config->GetBool(name_space_ + "/short_sentence_full_spelling",
                     &short_sentence_full_spelling_);
-  }
-  // 蓬萊：打法模型（docs/optimization.md 第 6 項）：罕用黏合音節、打法偵測
-  if (Config* config = engine_->schema()->config()) {
+    // 蓬萊：打法模型（docs/optimization.md 第 6 項）：罕用黏合音節、打法偵測
     string style;
     config->GetString(name_space_ + "/typing_style", &style);
     typing_style_mode_ = style == "auto"      ? TypingStyleMode::kAuto
@@ -979,9 +957,7 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
           [this](Context* ctx) { OnCommitForTypingStyle(ctx); });
     }
     UpdateTypingStyleProperty();
-  }
-  // 蓬萊：選字時引擎決定選到的詞吃幾個鍵。要比引擎的 OnSelect（照選到的候選切段落）早跑，接在最前面
-  if (Config* config = engine_->schema()->config()) {
+    // 蓬萊：選字時引擎決定選到的詞吃幾個鍵。要比引擎的 OnSelect（照選到的候選切段落）早跑，接在最前面
     config->GetBool(name_space_ + "/extend_selection", &extend_selection_);
     config->GetDouble(name_space_ + "/split_penalty", &split_penalty_);
     if (extend_selection_ && dict_) {
@@ -989,10 +965,8 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
           [this](Context* ctx) { OnSelectExtend(ctx); },
           boost::signals2::at_front);
     }
-  }
-  // 蓬萊：詞典的變體表（Dictionary::SelectVariant）跟著方案選項切換：方案 switches 裡有選項的名稱
-  // 剛好是變體名稱（詞典檔的 weight@<名稱> 欄）時，那個選項打開就查那張表；都沒打開就是主表
-  if (Config* config = engine_->schema()->config()) {
+    // 蓬萊：詞典的變體表（Dictionary::SelectVariant）跟著方案選項切換：方案 switches 裡有選項的名稱
+    // 剛好是變體名稱（詞典檔的 weight@<名稱> 欄）時，那個選項打開就查那張表；都沒打開就是主表
     if (dict_) {
       Switches switches(config);
       switches.FindOption([this](Switches::SwitchOption option) {
@@ -1661,42 +1635,22 @@ static vector<size_t> TypedStops(const SyllableGraph& graph,
 
 Spans ScriptSyllabifier::Syllabify(const Phrase* phrase) {
   Spans result;
-  vector<size_t> vertices;
-  vertices.push_back(start_);
-  vector<size_t> pushed;  // 每一層放了幾個切點（修正邊會多放中間的）
+  vector<PathEdge> path;
+  if (!FindPath(phrase->code(), phrase->start() - start_,
+                phrase->end() - start_, &path))
+    return result;
   const bool abbrev_style = translator_->typing_style() == "abbrev";
-  SyllabifyTask task{
-      phrase->code(), syllable_graph_, phrase->end() - start_,
-      [&](SyllabifyTask* task, size_t depth, size_t current_pos,
-          size_t next_pos) {
-        size_t count = 1;
-        auto start_iter = syllable_graph_.edges.find(current_pos);
-        if (start_iter != syllable_graph_.edges.end()) {
-          auto end_iter = start_iter->second.find(next_pos);
-          if (end_iter != start_iter->second.end()) {
-            auto prop_iter = end_iter->second.find(task->edge_id);
-            if (prop_iter != end_iter->second.end() &&
-                prop_iter->second.is_correction) {
-              for (size_t stop :
-                   TypedStops(syllable_graph_, input_, current_pos, next_pos,
-                              abbrev_style)) {
-                vertices.push_back(start_ + stop);
-                ++count;
-              }
-            }
-          }
-        }
-        vertices.push_back(start_ + next_pos);
-        pushed.push_back(count);
-      },
-      [&](SyllabifyTask* task, size_t depth) {
-        vertices.resize(vertices.size() - pushed.back());
-        pushed.pop_back();
-      }};
-  task.tones = translator_ ? translator_->user_dict() : nullptr;  // 蓬萊 0082
-  if (syllabify_dfs(&task, 0, phrase->start() - start_)) {
-    result.set_vertices(std::move(vertices));
+  vector<size_t> vertices{start_};
+  for (const auto& e : path) {
+    // 修正邊多放中間照打的切點
+    if (e.props->is_correction) {
+      for (size_t stop : TypedStops(syllable_graph_, input_, e.start, e.end,
+                                    abbrev_style))
+        vertices.push_back(start_ + stop);
+    }
+    vertices.push_back(start_ + e.end);
   }
+  result.set_vertices(std::move(vertices));
   return result;
 }
 
@@ -1744,44 +1698,21 @@ void ScriptSyllabifier::CountSpellingTypes(const Phrase& phrase,
     int id = -1;
     return prism->GetValue(keys, &id) && glue->find(id) != glue->end();
   };
-  vector<int> kinds;  // 1：正常拼法，0：其他，-1：不算
-  SyllabifyTask task{
-      phrase.code(), syllable_graph_, phrase.end() - start_,
-      [&](SyllabifyTask* task, size_t depth, size_t current_pos,
-          size_t next_pos) {
-        int kind = -1;
-        SyllableId id = task->edge_id;
-        auto start_iter = syllable_graph_.edges.find(current_pos);
-        if (start_iter != syllable_graph_.edges.end()) {
-          auto end_iter = start_iter->second.find(next_pos);
-          if (end_iter != start_iter->second.end()) {
-            auto prop_iter = end_iter->second.find(id);
-            if (prop_iter != end_iter->second.end()) {
-              const auto& props = prop_iter->second;
-              kind = props.type == kNormalSpelling ||
-                             (props.type == kAbbreviation &&
-                              is_glue(current_pos, next_pos))
-                         ? 1
-                         : 0;
-            }
-          }
-        }
-        // 英文字母的假音節（注音＋~）
-        if (kind >= 0 && table) {
-          string syllable = table->GetSyllableById(id);
-          if (syllable.empty() || syllable.back() == '~')
-            kind = -1;
-        }
-        kinds.push_back(kind);
-      },
-      [&](SyllabifyTask* task, size_t depth) { kinds.pop_back(); }};
-  task.tones = translator_ ? translator_->user_dict() : nullptr;  // 蓬萊 0082
-  if (!syllabify_dfs(&task, 0, phrase.start() - start_))
+  vector<PathEdge> path;
+  if (!FindPath(phrase.code(), phrase.start() - start_, phrase.end() - start_,
+                &path))
     return;
-  for (int kind : kinds) {
-    if (kind == 1)
+  for (const auto& e : path) {
+    // 英文字母的假音節（注音＋~）不算
+    if (table) {
+      string syllable = table->GetSyllableById(e.id);
+      if (syllable.empty() || syllable.back() == '~')
+        continue;
+    }
+    if (e.props->type == kNormalSpelling ||
+        (e.props->type == kAbbreviation && is_glue(e.start, e.end)))
       ++*normal;
-    else if (kind == 0)
+    else
       ++*other;
   }
 }
@@ -1804,41 +1735,11 @@ size_t ScriptSyllabifier::BuildSyllableGraph(Prism& prism) {
 
 bool ScriptSyllabifier::IsCorrection(const Code& code,
                                      size_t code_length) const {
-  vector<bool> path_attributes;
-  path_attributes.reserve(8);
-
-  SyllabifyTask task{
-      code, syllable_graph_, code_length,
-      // push
-      [&](SyllabifyTask* task, size_t depth, size_t current_pos,
-          size_t next_pos) {
-        auto id = task->edge_id;
-
-        auto start_iter = syllable_graph_.edges.find(current_pos);
-        if (start_iter != syllable_graph_.edges.end()) {
-          auto end_iter = start_iter->second.find(next_pos);
-          if (end_iter != start_iter->second.end()) {
-            auto prop_iter = end_iter->second.find(id);
-            if (prop_iter != end_iter->second.end()) {
-              path_attributes.push_back(prop_iter->second.is_correction);
-              return;
-            }
-          }
-        }
-        // edge not found
-        path_attributes.push_back(false);
-      },
-      // pop
-      [&](SyllabifyTask* task, size_t depth) { path_attributes.pop_back(); }};
-
-  task.tones = translator_ ? translator_->user_dict() : nullptr;  // 蓬萊 0082
-  if (syllabify_dfs(&task, 0, 0)) {
-    for (bool is_correction : path_attributes) {
-      if (is_correction)
-        return true;
-    }
-  }
-  return false;
+  vector<PathEdge> path;
+  FindPath(code, 0, code_length, &path);
+  return std::any_of(path.begin(), path.end(), [](const PathEdge& e) {
+    return e.props->is_correction;
+  });
 }
 
 bool ScriptSyllabifier::UsesWeak(const Code& code,
@@ -1847,51 +1748,27 @@ bool ScriptSyllabifier::UsesWeak(const Code& code,
                                  bool untoned_only) const {
   const auto& weak =
       untoned_only ? syllable_graph_.weak_untoned : syllable_graph_.weak;
-  if (weak.empty())
+  vector<PathEdge> path;
+  if (weak.empty() || !FindPath(code, start, end, &path))
     return false;
-  vector<std::tuple<size_t, size_t, SyllableId>> path;
-  SyllabifyTask task{
-      code, syllable_graph_, end,
-      [&](SyllabifyTask* task, size_t depth, size_t current_pos,
-          size_t next_pos) {
-        path.emplace_back(current_pos, next_pos, task->edge_id);
-      },
-      [&](SyllabifyTask* task, size_t depth) { path.pop_back(); }};
-  task.tones = translator_ ? translator_->user_dict() : nullptr;  // 蓬萊 0082
-  if (syllabify_dfs(&task, 0, start)) {
-    for (const auto& e : path)
-      if (weak.count(e))
-        return true;
-  }
-  return false;
+  return std::any_of(path.begin(), path.end(), [&](const PathEdge& e) {
+    return weak.count(std::make_tuple(e.start, e.end, e.id)) > 0;
+  });
 }
 
 string ScriptSyllabifier::GetPreeditString(const Phrase& cand) const {
-  const auto& delimiters = translator_->delimiters();
-  std::stack<size_t> lengths;
-  string output;
-  SyllabifyTask task{cand.matching_code(), syllable_graph_, cand.end() - start_,
-                     [&](SyllabifyTask* task, size_t depth, size_t current_pos,
-                         size_t next_pos) {
-                       size_t len = output.length();
-                       if (depth > 0 && len > 0 &&
-                           delimiters.find(output[len - 1]) == string::npos) {
-                         output += delimiters.at(0);
-                       }
-                       output +=
-                           input_.substr(current_pos, next_pos - current_pos);
-                       lengths.push(len);
-                     },
-                     [&](SyllabifyTask* task, size_t depth) {
-                       output.resize(lengths.top());
-                       lengths.pop();
-                     }};
-  task.tones = translator_ ? translator_->user_dict() : nullptr;  // 蓬萊 0082
-  if (syllabify_dfs(&task, 0, cand.start() - start_)) {
-    return translator_->FormatPreedit(output);
-  } else {
+  vector<PathEdge> path;
+  if (!FindPath(cand.matching_code(), cand.start() - start_,
+                cand.end() - start_, &path))
     return string();
+  const auto& delimiters = translator_->delimiters();
+  string output;
+  for (const auto& e : path) {
+    if (!output.empty() && delimiters.find(output.back()) == string::npos)
+      output += delimiters.at(0);
+    output += input_.substr(e.start, e.end - e.start);
   }
+  return translator_->FormatPreedit(output);
 }
 
 string ScriptSyllabifier::GetOriginalSpelling(const Phrase& cand) const {
@@ -1946,28 +1823,21 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   if (user_phrase_ && translator_->recent_phrase_max() > 0)
     PickRecentPhrases(user_dict);
 
-  auto is_correction_match = [&](auto& iter_pair, size_t len) {
-    if (iter_pair.first != len || iter_pair.second.exhausted())
-      return false;
-    return syllabifier_->IsCorrection(iter_pair.second.Peek()->code, len);
-  };
-
-  bool has_reliable_phrase =
-      has_exact_match_phrase(phrase_, phrase_iter_, consumed) &&
-      !is_correction_match(*phrase_iter_, consumed);
-
-  bool has_reliable_user_phrase =
-      has_exact_match_phrase(user_phrase_, user_phrase_iter_, consumed) &&
-      !is_correction_match(*user_phrase_iter_, consumed);
+  // 整段剛好的詞排第一個的（詞典、學習紀錄各一個），是不是容錯來的；不是容錯的才算可靠
+  const bool sys_top = has_exact_match_phrase(phrase_, phrase_iter_, consumed);
+  const bool user_top =
+      has_exact_match_phrase(user_phrase_, user_phrase_iter_, consumed);
+  const bool sys_top_correction =
+      sys_top && syllabifier_->IsCorrection(
+                     phrase_iter_->second.Peek()->code, consumed);
+  const bool user_top_correction =
+      user_top && syllabifier_->IsCorrection(
+                      user_phrase_iter_->second.Peek()->code, consumed);
+  bool has_reliable_phrase = sys_top && !sys_top_correction;
+  bool has_reliable_user_phrase = user_top && !user_top_correction;
 
   // 蓬萊：按鍵模型。整段剛好的詞排第一個是容錯來的，但同樣長度裡還有照打的詞：照打的算可靠（不先出整句），
   // 第一個候選出照打的，容錯的往後挪（Google 的「容錯要贏過照打的」，這裡照打是詞典詞時容錯不搶第一）
-  const bool sys_top_correction =
-      has_exact_match_phrase(phrase_, phrase_iter_, consumed) &&
-      is_correction_match(*phrase_iter_, consumed);
-  const bool user_top_correction =
-      has_exact_match_phrase(user_phrase_, user_phrase_iter_, consumed) &&
-      is_correction_match(*user_phrase_iter_, consumed);
   if (corrector_ && corrector_->Scored() &&
       (sys_top_correction || user_top_correction)) {
     bool sys_exact = phrase_ && phrase_iter_ != phrase_->rend() &&
@@ -1995,18 +1865,19 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   }
 
   bool has_at_least_two_syllables = syllable_graph.edges.size() >= 2;
+  auto make_sentences = [&] {
+    if (max_sentences_ > 1) {
+      sentences_ = MakeSentences(dict, user_dict);
+    } else if (max_sentences_) {
+      sentences_.clear();
+      if (auto sentence = MakeSentence(dict, user_dict))
+        sentences_.push_back(sentence);
+    }
+  };
   // make sentences when there is no exact-matching phrase candidate
   if (has_at_least_two_syllables && !has_reliable_phrase &&
       !has_reliable_user_phrase) {
-    if (max_sentences_ > 1)
-      sentences_ = MakeSentences(dict, user_dict);
-    else if (max_sentences_) {
-      auto sentence = MakeSentence(dict, user_dict);
-      if (sentence)
-        sentences_ = {sentence};
-      else
-        sentences_.clear();
-    }
+    make_sentences();
     if (corrector_ && corrector_->Scored() && !sentences_.empty())
       PlaceCorrectionHead(consumed);
   }
@@ -2015,10 +1886,7 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   // 蓬萊 4D：整段剛好有一個詞的短輸入也組整句（英文判斷之後才組，判斷照原本的讀法比）
   if (has_at_least_two_syllables && max_sentences_ > 0 && sentences_.empty() &&
       (has_reliable_phrase || has_reliable_user_phrase) && WantShortSentence()) {
-    if (max_sentences_ > 1)
-      sentences_ = MakeSentences(dict, user_dict);
-    else if (auto sentence = MakeSentence(dict, user_dict))
-      sentences_ = {sentence};
+    make_sentences();
     if (!sentences_.empty())
       PlaceShortSentence(has_reliable_user_phrase);
   }
@@ -2227,6 +2095,22 @@ iter_incremented:
     auto used = quota_used_.find(entry->code.size());
     return used != quota_used_.end() && used->second >= quota;
   };
+  // 蓬萊：輪到這個詞時先收著，不出：按鍵模型在整段照打就有詞典詞時，第一個候選要是照打的，排在它前面的容錯詞
+  // 收到 held_（第一個候選之後出）；超過名額的長詞收到 deferred_（最後出）
+  auto set_aside = [&](const an<DictEntry>& entry, size_t code_length,
+                       bool user) {
+    if (hold_corrections_ && candidate_index_ == 0 &&
+        code_length == full_code_length &&
+        syllabifier_->IsCorrection(entry->code, code_length)) {
+      held_.push_back({entry, code_length, user});
+      return true;
+    }
+    if (over_quota(entry, code_length)) {
+      deferred_.push_back({entry, code_length, user});
+      return true;
+    }
+    return false;
+  };
   // 蓬萊：沒打聲調的模糊音建議（照打合法時修過的詞）排在學習紀錄最前面時，先收著最後出。不收的話，下面
   // 「用戶詞爲糾錯結果就免去優先權」會讓後面照打的學習紀錄（只打首注音的 ㄗ ㄨ 做完、在我）讓給詞典詞，
   // 沒顯示的建議改了照打的順序。有打聲調的照舊（學過的修正詞照原本的規則排）
@@ -2282,34 +2166,15 @@ iter_incremented:
           })) {
     UserDictEntryIterator& uter = user_phrase_iter_->second;
     const auto& entry = uter.Peek();
-    // 蓬萊：已經拉到前面的最近打過的詞、超過名額的長詞：跳過（後者收著最後出）
-    bool skip = candidate_index_ > 0 && recent_set_.count(entry.get());
-    if (!skip && hold_corrections_ && candidate_index_ == 0 &&
-        user_phrase_code_length == full_code_length &&
-        syllabifier_->IsCorrection(entry->code, user_phrase_code_length)) {
-      held_.push_back({entry, user_phrase_code_length, true});
-      skip = true;
-    }
-    if (!skip && over_quota(entry, user_phrase_code_length)) {
-      deferred_.push_back({entry, user_phrase_code_length, true});
-      skip = true;
-    }
-    if (skip) {
+    // 蓬萊：已經拉到前面的最近打過的詞跳過
+    if ((candidate_index_ > 0 && recent_set_.count(entry.get())) ||
+        set_aside(entry, user_phrase_code_length, true)) {
       if (!uter.Next())
         ++user_phrase_iter_;
       goto iter_incremented;
     }
     candidate_source_ = kUserPhrase;
-    candidate_ =
-        New<Phrase>(translator_->language(),
-                    entry->IsPredictiveMatch() ? "completion" : "user_phrase",
-                    start_, start_ + user_phrase_code_length, entry);
-    if (corrector_ && corrector_->Scored())
-      As<Phrase>(candidate_)->set_correction(
-          syllabifier_->IsCorrection(entry->code, user_phrase_code_length));
-    candidate_->set_quality(std::exp(entry->weight) +
-                            translator_->initial_quality() +
-                            (entry->quality_len / full_code_length));
+    candidate_ = MakePhrase(entry, user_phrase_code_length, true);
     return true;
   } else if (phrase_code_length > 0) {
     DictEntryIterator& iter = phrase_iter_->second;
@@ -2318,31 +2183,13 @@ iter_incremented:
       goto iter_incremented;
     }
     const auto& entry = iter.Peek();
-    if (hold_corrections_ && candidate_index_ == 0 &&
-        phrase_code_length == full_code_length &&
-        syllabifier_->IsCorrection(entry->code, phrase_code_length)) {
-      held_.push_back({entry, phrase_code_length, false});
-      if (!iter.Next())
-        ++phrase_iter_;
-      goto iter_incremented;
-    }
-    if (over_quota(entry, phrase_code_length)) {
-      deferred_.push_back({entry, phrase_code_length, false});
+    if (set_aside(entry, phrase_code_length, false)) {
       if (!iter.Next())
         ++phrase_iter_;
       goto iter_incremented;
     }
     candidate_source_ = kSysPhrase;
-    candidate_ =
-        New<Phrase>(translator_->language(),
-                    entry->IsPredictiveMatch() ? "completion" : "phrase",
-                    start_, start_ + phrase_code_length, entry);
-    if (corrector_ && corrector_->Scored())
-      As<Phrase>(candidate_)->set_correction(
-          syllabifier_->IsCorrection(entry->code, phrase_code_length));
-    candidate_->set_quality(std::exp(entry->weight) +
-                            translator_->initial_quality() +
-                            (entry->quality_len / full_code_length));
+    candidate_ = MakePhrase(entry, phrase_code_length, false);
     return true;
   } else if (!sentences_.empty()) {
     // 蓬萊 4D：詞比整句該排的位置少，詞出完了就出整句
@@ -2801,18 +2648,21 @@ std::optional<double> ScriptTranslation::ScoreSplit(
     for (const auto& ev : it->second)
       row[ev.first - from] = ev.second;
   }
-  // 跟這段輸入出整句時同一個做法（整句候選數一樣，beam 寬度才一樣）
-  if (max_sentences_ > 1) {
-    auto sentences =
-        poet_->MakeSentences(forced, total - from, preceding_text,
-                             max_sentences_, sentence_cutoff_threshold_);
-    if (sentences.empty())
-      return std::nullopt;
-    return sentences.front()->weight();
-  }
-  if (auto sentence = poet_->MakeSentence(forced, total - from, preceding_text))
+  if (auto sentence = BestSentence(forced, total - from, preceding_text))
     return sentence->weight();
   return std::nullopt;
+}
+
+an<Sentence> ScriptTranslation::BestSentence(const WordGraph& graph,
+                                             size_t total_length,
+                                             const string& preceding_text) {
+  if (max_sentences_ > 1) {
+    auto sentences =
+        poet_->MakeSentences(graph, total_length, preceding_text,
+                             max_sentences_, sentence_cutoff_threshold_);
+    return sentences.empty() ? nullptr : sentences.front();
+  }
+  return poet_->MakeSentence(graph, total_length, preceding_text);
 }
 
 // 蓬萊 0078：pos 後面緊接「韻母（介音）＋聲調鍵」、中間沒有聲母時，回傳聲調鍵後面的位置（照打的那個音節的結尾）；
@@ -2935,33 +2785,25 @@ an<Phrase> ScriptTranslation::ExtendSelected(Dictionary* dict,
     return nullptr;
   // 同一個起點、同樣文字的詞條，每個終點留分數最高的（學習紀錄的也算，記著是哪邊的）
   map<size_t, pair<an<DictEntry>, bool>> same;
-  auto keep = [&](size_t end_pos, const an<DictEntry>& e, bool user) {
-    if (!e || e->text != last->text || e->IsPredictiveMatch())
+  auto keep = [&](const auto& found, bool user) {
+    if (!found)
       return;
-    auto& slot = same[end_pos];
-    if (!slot.first || e->weight > slot.first->weight)
-      slot = {e, user};
-  };
-  if (user_dict) {
-    if (auto found = user_dict->Lookup(graph, from)) {
-      for (auto& y : *found) {
-        for (auto& it = y.second; !it.exhausted();) {
-          keep(y.first, it.Peek(), true);
-          if (!it.Next())
-            break;
-        }
-      }
-    }
-  }
-  if (auto found = dict->Lookup(graph, from, &translator_->blacklist())) {
     for (auto& y : *found) {
       for (auto& it = y.second; !it.exhausted();) {
-        keep(y.first, it.Peek(), false);
+        auto e = it.Peek();
+        if (e && e->text == last->text && !e->IsPredictiveMatch()) {
+          auto& slot = same[y.first];
+          if (!slot.first || e->weight > slot.first->weight)
+            slot = {e, user};
+        }
         if (!it.Next())
           break;
       }
     }
-  }
+  };
+  if (user_dict)
+    keep(user_dict->Lookup(graph, from), true);
+  keep(dict->Lookup(graph, from, &translator_->blacklist()), false);
   // 換成吃到 best_end 的 best（整句只換最後一個成分）
   auto extend_to = [&](const pair<an<DictEntry>, bool>& best, size_t best_end,
                        double score) {
@@ -3027,16 +2869,7 @@ an<Phrase> ScriptTranslation::ExtendSelected(Dictionary* dict,
     if (forced.first) {
       WordGraph words = LookupWordGraph(dict, user_dict, nullptr);
       const size_t total = graph.interpreted_length;
-      an<Sentence> top;
-      if (max_sentences_ > 1) {
-        auto sentences =
-            poet_->MakeSentences(words, total, preceding_text, max_sentences_,
-                                 sentence_cutoff_threshold_);
-        if (!sentences.empty())
-          top = sentences.front();
-      } else {
-        top = poet_->MakeSentence(words, total, preceding_text);
-      }
+      an<Sentence> top = BestSentence(words, total, preceding_text);
       bool cut = false;
       if (top) {
         top->Offset(start_);
@@ -3177,6 +3010,18 @@ class EnglishSyllabifier : public PhraseSyllabifier {
   vector<size_t> vertices_;
 };
 
+// 照字面的候選（英文詞、數字、按鍵原字）：組字區顯示原字，切點只有頭尾
+an<Phrase> LiteralPhrase(const Language* language,
+                         const string& type,
+                         size_t start,
+                         size_t end,
+                         const an<DictEntry>& entry) {
+  entry->preedit = entry->text;
+  auto phrase = New<Phrase>(language, type, start, end, entry);
+  phrase->set_syllabifier(New<EnglishSyllabifier>(vector<size_t>{start, end}));
+  return phrase;
+}
+
 inline bool is_lowercase_letter(char c) {
   return c >= 'a' && c <= 'z';
 }
@@ -3200,12 +3045,8 @@ an<Translation> ScriptTranslator::TranslateDigitLead(const string& input,
   auto entry = New<DictEntry>();
   entry->text = input;  // 數字沒有假音節：碼是空的
   entry->weight = -9.0 * std::log(10.0) + english_weight_;
-  entry->preedit = input;
-  auto digits = New<Phrase>(language(), "digits", segment.start, segment.end,
-                            entry);
-  digits->set_syllabifier(New<EnglishSyllabifier>(
-      vector<size_t>{segment.start, segment.end}));
-  return New<UniqueTranslation>(digits);
+  return New<UniqueTranslation>(
+      LiteralPhrase(language(), "digits", segment.start, segment.end, entry));
 }
 
 bool ScriptTranslator::RawLead(const string& input) const {
@@ -3220,12 +3061,8 @@ an<Translation> ScriptTranslator::TranslateRawLead(const string& input,
                                                    const Segment& segment) {
   auto entry = New<DictEntry>();
   entry->text = input;
-  entry->preedit = input;
-  auto raw = New<Phrase>(language(), "raw_lead", segment.start, segment.end,
-                         entry);
-  raw->set_syllabifier(New<EnglishSyllabifier>(
-      vector<size_t>{segment.start, segment.end}));
-  return New<UniqueTranslation>(raw);
+  return New<UniqueTranslation>(
+      LiteralPhrase(language(), "raw_lead", segment.start, segment.end, entry));
 }
 
 bool ScriptTranslation::EnrollSegment(
@@ -3495,25 +3332,18 @@ void ScriptTranslation::MakeEnglishCandidates(Dictionary* dict,
       if (last.end == n) {
         // 整段就是英文詞（Poet 不收只有一個詞的整句）：當成一個完整的英文候選
         auto entry = make_entry(last);
-        entry->preedit = entry->text;
-        auto whole = New<Phrase>(translator_->language(),
-                                 last.digits ? "digits" : "english", start_,
-                                 start_ + n, entry);
-        whole->set_syllabifier(
-            New<EnglishSyllabifier>(vector<size_t>{start_, start_ + n}));
-        made.push_back({whole, &config, entry->weight});
+        made.push_back({LiteralPhrase(translator_->language(),
+                                      last.digits ? "digits" : "english",
+                                      start_, start_ + n, entry),
+                        &config, entry->weight});
         continue;
       }
       // 開頭就是英文詞：另給那個詞（不是整句，不參加判斷，排在英文句後面）。
       // 單字表外的字母串、數字不另給（它們排在 english_letter_position，開頭那段不該擠到第二）
       if (last.in_lexicon && !last.short_word &&
           (!word || last.length() > word->end() - start_)) {
-        auto entry = make_entry(last);
-        entry->preedit = entry->text;
-        word = New<Phrase>(translator_->language(), "english", start_,
-                           start_ + last.end, entry);
-        word->set_syllabifier(New<EnglishSyllabifier>(
-            vector<size_t>{start_, start_ + last.end}));
+        word = LiteralPhrase(translator_->language(), "english", start_,
+                             start_ + last.end, make_entry(last));
       }
     }
     auto sentence = compose(config);
@@ -3573,6 +3403,14 @@ void ScriptTranslation::MakeEnglishCandidates(Dictionary* dict,
   bool whole_common_word = false;
   constexpr double kDigitWordMinWeight = -14.0;
   vector<Reading> readings;
+  // 這幾段英文，原本的第一候選都已經有（不分大小寫）
+  auto all_in_first = [&](const vector<EnglishSpan>& config) {
+    return !readings.empty() &&
+           std::all_of(config.begin(), config.end(), [&](const EnglishSpan& s) {
+             return readings[0].lower.find(input_.substr(
+                        s.start, s.length())) != string::npos;
+           });
+  };
   if (judge) {
     CheckEmpty();  // 建構時是 exhausted，Evaluate 最後才更新；這時 english_ 還是空的
     auto first = PeekFirstCandidate();
@@ -3634,13 +3472,7 @@ void ScriptTranslation::MakeEnglishCandidates(Dictionary* dict,
     const double tau = translator_->english_judge_tau();
     vector<Made> kept;
     for (auto& m : made) {
-      bool all_in_first = !readings.empty();
-      for (const auto& s : *m.config) {
-        all_in_first = all_in_first &&
-                       readings[0].lower.find(input_.substr(
-                           s.start, s.length())) != string::npos;
-      }
-      if (all_in_first)
+      if (all_in_first(*m.config))
         continue;
       const bool is_digits = m.config->front().digits;
       // 數字：每位 log(1/10)（判斷表的分數不看數字）
@@ -3787,25 +3619,15 @@ void ScriptTranslation::MakeEnglishCandidates(Dictionary* dict,
       if (translator_->english_space() && s.end < n && input_[s.end] == ' ')
         s.end = s.end + 1;
     }
-    bool all_in_first = !readings.empty();
-    for (const auto& s : config) {
-      all_in_first =
-          all_in_first && readings[0].lower.find(input_.substr(
-                              s.start, s.length())) != string::npos;
-    }
-    if (all_in_first)
+    if (all_in_first(config))
       continue;
     an<Phrase> cand;
     if (config.size() == 1 && config[0].start == 0 && config[0].end == n) {
       // 整段都是英文：跟單字表外的字母串一樣，第一候選是蓋住整段的一個詞時不另給
       if (whole_word)
         continue;
-      auto entry = make_entry(config[0]);
-      entry->preedit = entry->text;
-      cand = New<Phrase>(translator_->language(), "keylid", start_, start_ + n,
-                         entry);
-      cand->set_syllabifier(
-          New<EnglishSyllabifier>(vector<size_t>{start_, start_ + n}));
+      cand = LiteralPhrase(translator_->language(), "keylid", start_,
+                           start_ + n, make_entry(config[0]));
     } else {
       cand = compose(config);
       if (!cand)

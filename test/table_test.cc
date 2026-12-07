@@ -175,7 +175,7 @@ TEST_F(RimeTableTest, QueryWithSyllableGraph) {
   g.indices[0].Add(1, &g.edges[0][2][1]);
   g.indices[2].Add(2, &g.edges[2][4][2]);
   g.indices[4].Add(3, &g.edges[4][7][3]);
-  g.indices[7][4].push_back(&g.edges[7][9][4]);
+  g.indices[7].Add(4, &g.edges[7][9][4]);
 
   rime::TableQueryResult result;
   ASSERT_TRUE(table_->Query(g, 0, &result));

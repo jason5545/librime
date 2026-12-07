@@ -10,6 +10,7 @@
 #include <rime/common.h>
 #include <rime/component.h>
 #include <rime/processor.h>
+#include <rime/algo/algebra.h>
 #include <rime/gear/key_binding_processor.h>
 #include <rime/gear/translator_commons.h>
 
@@ -46,6 +47,8 @@ class Navigator : public Processor, public KeyBindingProcessor<Navigator, 2> {
 
  private:
   void BeginMove(Context* ctx);
+  void CollectSpans(Context* ctx, Spans* spans);
+  void PublishStops(Context* ctx);
   bool JumpLeft(Context* ctx, size_t start_pos = 0, bool loop = false);
   bool JumpRight(Context* ctx, size_t start_pos = 0, bool loop = false);
   bool MoveLeft(Context* ctx);
@@ -58,6 +61,10 @@ class Navigator : public Processor, public KeyBindingProcessor<Navigator, 2> {
   Spans spans_;
 
   connection select_connection_;
+  connection update_connection_;
+  // 蓬萊：上一次寫進 penglai_stops 的輸入（游標移開結尾時切點留著用）、讀音標籤的格式
+  string published_input_;
+  Projection formatter_;
 
  private:
   string delimiters_;

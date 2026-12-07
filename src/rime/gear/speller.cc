@@ -47,6 +47,8 @@ static bool is_auto_selectable(const an<Candidate>& cand,
                                const string& input,
                                const string& delimiters) {
   return
+      // the segment may have no candidate at its selected index
+      cand &&
       // reaches end of input
       cand->end() == input.length() &&
       (is_table_entry(cand) || is_simple_candidate(cand)) &&

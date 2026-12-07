@@ -20,6 +20,17 @@ namespace fs = std::filesystem;
 
 namespace rime {
 
+static bool EnsureDir(const path& dir) {
+  if (fs::exists(dir))
+    return true;
+  std::error_code ec;
+  if (!fs::create_directories(dir, ec)) {
+    LOG(ERROR) << "error creating directory '" << dir << "'.";
+    return false;
+  }
+  return true;
+}
+
 UserDictManager::UserDictManager(Deployer* deployer)
     : deployer_(deployer), user_db_component_(UserDb::Require("userdb")) {
   if (deployer) {
@@ -60,12 +71,8 @@ bool UserDictManager::Backup(const string& dict_name) {
     }
   }
   const path& dir(deployer_->user_data_sync_dir());
-  if (!fs::exists(dir)) {
-    if (!fs::create_directories(dir)) {
-      LOG(ERROR) << "error creating directory '" << dir << "'.";
-      return false;
-    }
-  }
+  if (!EnsureDir(dir))
+    return false;
   string snapshot_file = dict_name + UserDb::snapshot_extension();
   return db->Backup(dir / snapshot_file);
 }
@@ -81,9 +88,7 @@ bool UserDictManager::Restore(const path& snapshot_file) {
     temp->Remove();
   }
   BOOST_SCOPE_EXIT_END
-  if (!temp->Restore(snapshot_file))
-    return false;
-  if (!UserDbHelper(temp).IsUserDb())
+  if (!temp->Restore(snapshot_file) || !UserDbHelper(temp).IsUserDb())
     return false;
   string db_name = UserDbHelper(temp).GetDbName();
   if (db_name.empty())
@@ -91,10 +96,6 @@ bool UserDictManager::Restore(const path& snapshot_file) {
   the<Db> dest(user_db_component_->Create(db_name));
   if (!dest->Open())
     return false;
-  BOOST_SCOPE_EXIT((&dest)) {
-    dest->Close();
-  }
-  BOOST_SCOPE_EXIT_END
   LOG(INFO) << "merging '" << snapshot_file << "' from "
             << UserDbHelper(temp).GetUserId() << " into userdb '" << db_name
             << "'...";
@@ -106,47 +107,31 @@ bool UserDictManager::Restore(const path& snapshot_file) {
 
 int UserDictManager::Export(const string& dict_name, const path& text_file) {
   the<Db> db(user_db_component_->Create(dict_name));
-  if (!db->OpenReadOnly())
-    return -1;
-  BOOST_SCOPE_EXIT((&db)) {
-    db->Close();
-  }
-  BOOST_SCOPE_EXIT_END
-  if (!UserDbHelper(db).IsUserDb())
+  if (!db->OpenReadOnly() || !UserDbHelper(db).IsUserDb())
     return -1;
   TsvWriter writer(text_file, TableDb::format.formatter);
   writer.file_description = "Rime user dictionary export";
   DbSource source(db.get());
-  int num_entries = 0;
   try {
-    num_entries = writer << source;
+    return writer << source;
   } catch (std::exception& ex) {
     LOG(ERROR) << ex.what();
     return -1;
   }
-  return num_entries;
 }
 
 int UserDictManager::Import(const string& dict_name, const path& text_file) {
   the<Db> db(user_db_component_->Create(dict_name));
-  if (!db->Open())
-    return -1;
-  BOOST_SCOPE_EXIT((&db)) {
-    db->Close();
-  }
-  BOOST_SCOPE_EXIT_END
-  if (!UserDbHelper(db).IsUserDb())
+  if (!db->Open() || !UserDbHelper(db).IsUserDb())
     return -1;
   TsvReader reader(text_file, TableDb::format.parser);
   UserDbImporter importer(db.get());
-  int num_entries = 0;
   try {
-    num_entries = reader >> importer;
+    return reader >> importer;
   } catch (std::exception& ex) {
     LOG(ERROR) << ex.what();
     return -1;
   }
-  return num_entries;
 }
 
 bool UserDictManager::UpgradeUserDict(const string& dict_name) {
@@ -160,15 +145,9 @@ bool UserDictManager::UpgradeUserDict(const string& dict_name) {
     return false;
   LOG(INFO) << "upgrading user dict '" << dict_name << "'.";
   path trash = deployer_->user_data_dir / "trash";
-  if (!fs::exists(trash)) {
-    std::error_code ec;
-    if (!fs::create_directories(trash, ec)) {
-      LOG(ERROR) << "error creating directory '" << trash << "'.";
-      return false;
-    }
-  }
-  string snapshot_file = dict_name + UserDb::snapshot_extension();
-  path snapshot_path = trash / snapshot_file;
+  if (!EnsureDir(trash))
+    return false;
+  path snapshot_path = trash / (dict_name + UserDb::snapshot_extension());
   return legacy_db->Backup(snapshot_path) && legacy_db->Close() &&
          legacy_db->Remove() && Restore(snapshot_path);
 }
@@ -177,13 +156,8 @@ bool UserDictManager::Synchronize(const string& dict_name) {
   LOG(INFO) << "synchronize user dict '" << dict_name << "'.";
   bool success = true;
   path sync_dir(deployer_->sync_dir);
-  if (!fs::exists(sync_dir)) {
-    std::error_code ec;
-    if (!fs::create_directories(sync_dir, ec)) {
-      LOG(ERROR) << "error creating directory '" << sync_dir << "'.";
-      return false;
-    }
-  }
+  if (!EnsureDir(sync_dir))
+    return false;
   // *.userdb.txt
   string snapshot_file = dict_name + UserDb::snapshot_extension();
   for (fs::directory_iterator it(sync_dir), end; it != end; ++it) {

@@ -164,16 +164,8 @@ bool InstallationUpdate::Run(Deployer* deployer) {
 
 bool WorkspaceUpdate::Run(Deployer* deployer) {
   LOG(INFO) << "updating workspace.";
-  {
-    the<DeploymentTask> t;
-    t.reset(new ConfigFileUpdate("default.yaml", "config_version"));
-    t->Run(deployer);
-    // Deprecated: symbols.yaml is only used as source file
-    // t.reset(new ConfigFileUpdate("symbols.yaml", "config_version"));
-    // t->Run(deployer);
-    t.reset(new SymlinkingPrebuiltDictionaries);
-    t->Run(deployer);
-  }
+  ConfigFileUpdate("default.yaml", "config_version").Run(deployer);
+  SymlinkingPrebuiltDictionaries().Run(deployer);
 
   the<Config> config(Config::Require("config")->Create("default"));
   if (!config) {
@@ -189,20 +181,14 @@ bool WorkspaceUpdate::Run(Deployer* deployer) {
   LOG(INFO) << "updating schemas.";
   int success = 0;
   int failure = 0;
-  map<string, path> schemas;
+  set<string> schemas;
   the<ResourceResolver> resolver(Service::instance().CreateResourceResolver(
       {"schema_source_file", "", ".schema.yaml"}));
   auto build_schema = [&](const string& schema_id, bool as_dependency = false) {
-    if (schemas.find(schema_id) != schemas.end())  // already built
+    if (!schemas.insert(schema_id).second)  // already built
       return;
     LOG(INFO) << "schema: " << schema_id;
-    path schema_path;
-    if (schemas.find(schema_id) == schemas.end()) {
-      schema_path = resolver->ResolvePath(schema_id);
-      schemas[schema_id] = schema_path;
-    } else {
-      schema_path = schemas[schema_id];
-    }
+    path schema_path = resolver->ResolvePath(schema_id);
     if (schema_path.empty() || !fs::exists(schema_path)) {
       if (as_dependency) {
         LOG(WARNING) << "missing input schema; skipped unsatisfied dependency: "
@@ -213,8 +199,7 @@ bool WorkspaceUpdate::Run(Deployer* deployer) {
       }
       return;
     }
-    the<DeploymentTask> t(new SchemaUpdate(schema_path));
-    if (t->Run(deployer))
+    if (SchemaUpdate(schema_path).Run(deployer))
       ++success;
     else
       ++failure;

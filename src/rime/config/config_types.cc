@@ -203,6 +203,13 @@ ConfigMap::Iterator ConfigMap::end() {
 
 // ConfigItemRef members
 
+template <class T, bool (ConfigValue::*Getter)(T*) const>
+static T to_scalar(const an<ConfigItem>& item, T def = T()) {
+  if (auto v = As<ConfigValue>(item))
+    (v.get()->*Getter)(&def);
+  return def;
+}
+
 bool ConfigItemRef::IsNull() const {
   auto item = GetItem();
   return !item || item->type() == ConfigItem::kNull;
@@ -224,35 +231,19 @@ bool ConfigItemRef::IsMap() const {
 }
 
 bool ConfigItemRef::ToBool() const {
-  bool value = false;
-  if (auto item = As<ConfigValue>(GetItem())) {
-    item->GetBool(&value);
-  }
-  return value;
+  return to_scalar<bool, &ConfigValue::GetBool>(GetItem(), false);
 }
 
 int ConfigItemRef::ToInt() const {
-  int value = 0;
-  if (auto item = As<ConfigValue>(GetItem())) {
-    item->GetInt(&value);
-  }
-  return value;
+  return to_scalar<int, &ConfigValue::GetInt>(GetItem(), 0);
 }
 
 double ConfigItemRef::ToDouble() const {
-  double value = 0.0;
-  if (auto item = As<ConfigValue>(GetItem())) {
-    item->GetDouble(&value);
-  }
-  return value;
+  return to_scalar<double, &ConfigValue::GetDouble>(GetItem(), 0.0);
 }
 
 string ConfigItemRef::ToString() const {
-  string value;
-  if (auto item = As<ConfigValue>(GetItem())) {
-    item->GetString(&value);
-  }
-  return value;
+  return to_scalar<string, &ConfigValue::GetString>(GetItem());
 }
 
 an<ConfigList> ConfigItemRef::AsList() {

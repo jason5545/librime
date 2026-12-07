@@ -162,7 +162,6 @@ bool Context::Select(size_t index) {
   if (auto cand = seg.GetCandidateAt(index)) {
     seg.selected_index = index;
     seg.status = Segment::kSelected;
-    DLOG(INFO) << "Selected: '" << cand->text() << "', index = " << index;
     select_notifier_(this);
     return true;
   }
@@ -178,13 +177,10 @@ bool Context::Highlight(size_t index) {
       candidate_count > 0 ? (std::min)(candidate_count - 1, index) : 0;
   size_t previous_index = seg.selected_index;
   if (previous_index == new_index) {
-    DLOG(INFO) << "selection has not changed, currently at " << new_index;
     return false;
   }
   seg.selected_index = new_index;
   update_notifier_(this);
-  DLOG(INFO) << "selection changed from: " << previous_index
-             << " to: " << new_index;
   return true;
 }
 
@@ -193,7 +189,6 @@ bool Context::DeleteCandidate(size_t index) {
     return false;
   Segment& seg(composition_.back());
   seg.selected_index = index;
-  DLOG(INFO) << "Deleting candidate: " << seg.GetSelectedCandidate()->text();
   delete_notifier_(this);
   return true;  // CAVEAT: this doesn't mean anything is deleted for sure
 }
@@ -210,16 +205,11 @@ bool Context::ConfirmCurrentSelection() {
     return false;
   Segment& seg(composition_.back());
   seg.status = Segment::kSelected;
-  if (auto cand = seg.GetSelectedCandidate()) {
-    DLOG(INFO) << "Confirmed: '" << cand->text()
-               << "', selected_index = " << seg.selected_index;
-  } else {
-    if (seg.end == seg.start) {
-      // fluid_editor will confirm the whole sentence
-      return false;
-    }
-    // confirm raw input
+  if (!seg.GetSelectedCandidate() && seg.end == seg.start) {
+    // fluid_editor will confirm the whole sentence
+    return false;
   }
+  // otherwise confirm the selected candidate, or raw input
   select_notifier_(this);
   return true;
 }
@@ -292,7 +282,6 @@ bool Context::ClearNonConfirmedComposition() {
   }
   if (reverted) {
     composition_.Forward();
-    DLOG(INFO) << "composition: " << composition_.GetDebugText();
   }
   return reverted;
 }
@@ -333,7 +322,6 @@ void Context::set_input(const string& value) {
 
 void Context::set_option(const string& name, bool value) {
   options_[name] = value;
-  DLOG(INFO) << "Context::set_option " << name << " = " << value;
   option_update_notifier_(this, name);
 }
 
@@ -364,10 +352,8 @@ string Context::get_property(const string& name) const {
 }
 
 void Context::ClearTransientOptions() {
-  DLOG(INFO) << "Context::ClearTransientOptions";
   auto opt = options_.lower_bound("_");
   while (opt != options_.end() && !opt->first.empty() && opt->first[0] == '_') {
-    DLOG(INFO) << "cleared opption: " << opt->first;
     options_.erase(opt++);
   }
   auto prop = properties_.lower_bound("_");

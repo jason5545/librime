@@ -507,18 +507,14 @@ table::TailIndex* Table::BuildTailIndex(const Code& prefix,
     return NULL;
   }
   const auto& page(vocabulary.find(-1)->second);
-  DLOG(INFO) << "page size: " << page.entries.size();
   auto index = CreateArray<table::LongEntry>(page.entries.size());
   if (!index) {
     return NULL;
   }
   size_t count = 0;
   for (const auto& src : page.entries) {
-    DLOG(INFO) << "count: " << count;
-    DLOG(INFO) << "entry: " << src->text;
     auto& dest(index->at[count++]);
     size_t extra_code_length = src->code.size() - Code::kIndexCodeMaxLength;
-    DLOG(INFO) << "extra code length: " << extra_code_length;
     dest.extra_code.size = extra_code_length;
     dest.extra_code.at = Allocate<SyllableId>(extra_code_length);
     if (!dest.extra_code.at) {
@@ -607,9 +603,6 @@ TableAccessor Table::QueryPhrases(const Code& code) {
   }
   return query.Access(-1);
 }
-
-// log(0.05) ≈ -3.0
-const double kPenaltyForAmbiguousSyllable = -2.995732274;
 
 // 蓬萊：Table::Query 的 BFS 狀態。跟 TableQuery 一樣走三層索引、累加 credibility 和 quality_len，
 // 只是碼放固定長度的陣列、不帶 vector，進佇列不配置記憶體（原本每推一個狀態要複製四個 vector）

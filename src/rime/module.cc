@@ -26,7 +26,6 @@ void ModuleManager::LoadModule(RimeModule* module) {
   if (!module || loaded_.find(module) != loaded_.end()) {
     return;
   }
-  DLOG(INFO) << "loading module: " << module->module_name;
   loaded_.insert(module);
   if (module->initialize != NULL) {
     module->initialize();

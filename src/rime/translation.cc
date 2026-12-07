@@ -109,7 +109,6 @@ bool MergedTranslation::Next() {
   }
   translations_[elected_]->Next();
   if (translations_[elected_]->exhausted()) {
-    DLOG(INFO) << "translation #" << elected_ << " has been exhausted.";
     translations_.erase(translations_.begin() + elected_);
   }
   Elect();
@@ -144,7 +143,6 @@ void MergedTranslation::Elect() {
   }
   elected_ = k;
   if (k >= translations_.size()) {
-    DLOG(WARNING) << "failed to elect a winner translation.";
     set_exhausted(true);
   } else {
     set_exhausted(false);

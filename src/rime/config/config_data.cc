@@ -180,7 +180,6 @@ an<ConfigItemRef> TypeCheckedCopyOnWrite(an<ConfigItemRef> parent,
 
 an<ConfigItemRef> TraverseCopyOnWrite(an<ConfigItemRef> head,
                                       const string& node_path) {
-  DLOG(INFO) << "TraverseCopyOnWrite(" << node_path << ")";
   if (node_path.empty() || node_path == "/") {
     return head;
   }
@@ -223,7 +222,6 @@ string ConfigData::JoinPath(const vector<string>& keys) {
 }
 
 an<ConfigItem> ConfigData::Traverse(const string& node_path) {
-  DLOG(INFO) << "traverse: " << node_path;
   if (node_path.empty() || node_path == "/") {
     return root;
   }

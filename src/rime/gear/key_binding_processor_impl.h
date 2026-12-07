@@ -60,7 +60,6 @@ bool KeyBindingProcessor<T, N>::Accept(const KeyEvent& key_event,
   if (binding != keymap.end()) {
     auto action = binding->second;
     if (RIME_THIS_CALL_AS(T, action)(ctx)) {
-      DLOG(INFO) << "action key accepted: " << key_event.repr();
       return true;
     }
   }

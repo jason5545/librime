@@ -1020,9 +1020,6 @@ static Bool RimeChangePage(RimeSessionId session_id, Bool backward) {
   size_t index =
       backward ? (current_index <= page_size ? 0 : current_index - page_size)
                : (current_index + page_size);
-  DLOG(INFO) << "current selection: " << current_index << ", flipping "
-             << (backward ? "backward" : "forward") << ", new selection "
-             << index;
   seg.tags.insert("paging");
   return Bool(ctx->Highlight(index));
 }

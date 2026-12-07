@@ -255,7 +255,6 @@ void Navigator::BeginMove(Context* ctx) {
 }
 
 bool Navigator::JumpLeft(Context* ctx, size_t start_pos, bool loop) {
-  DLOG(INFO) << "jump left.";
   size_t caret_pos = ctx->caret_pos();
   size_t end_of_translation = spans_.end();
   size_t end_of_input = ctx->input().length();
@@ -283,7 +282,6 @@ bool Navigator::JumpLeft(Context* ctx, size_t start_pos, bool loop) {
 }
 
 bool Navigator::JumpRight(Context* ctx, size_t start_pos, bool loop) {
-  DLOG(INFO) << "jump right.";
   size_t caret_pos = ctx->caret_pos();
   size_t end_of_translation = spans_.end();
   size_t end_of_input = ctx->input().length();
@@ -305,7 +303,6 @@ bool Navigator::JumpRight(Context* ctx, size_t start_pos, bool loop) {
 }
 
 bool Navigator::MoveLeft(Context* ctx) {
-  DLOG(INFO) << "navigate left.";
   size_t caret_pos = ctx->caret_pos();
   if (caret_pos == 0)
     return false;
@@ -314,7 +311,6 @@ bool Navigator::MoveLeft(Context* ctx) {
 }
 
 bool Navigator::MoveRight(Context* ctx) {
-  DLOG(INFO) << "navigate right.";
   size_t caret_pos = ctx->caret_pos();
   if (caret_pos >= ctx->input().length())
     return false;
@@ -323,7 +319,6 @@ bool Navigator::MoveRight(Context* ctx) {
 }
 
 bool Navigator::GoHome(Context* ctx) {
-  DLOG(INFO) << "navigate home.";
   size_t caret_pos = ctx->caret_pos();
   const Composition& comp = ctx->composition();
   if (!comp.empty()) {
@@ -347,7 +342,6 @@ bool Navigator::GoHome(Context* ctx) {
 }
 
 bool Navigator::GoToEnd(Context* ctx) {
-  DLOG(INFO) << "navigate end.";
   size_t end_pos = ctx->input().length();
   if (ctx->caret_pos() != end_pos) {
     ctx->set_caret_pos(end_pos);

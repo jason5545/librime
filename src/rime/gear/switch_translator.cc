@@ -258,7 +258,6 @@ void SwitchTranslation::LoadSwitches(Switcher* switcher) {
       Append(folded_options);
     }
   }
-  DLOG(INFO) << "num switches: " << candies_.size();
 }
 
 SwitchTranslator::SwitchTranslator(const Ticket& ticket) : Translator(ticket) {}

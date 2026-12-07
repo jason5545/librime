@@ -15,8 +15,6 @@ bool ContextualTranslation::Replenish() {
   while (!translation_->exhausted() &&
          cache_.size() + queue.size() < kContextualSearchLimit) {
     auto cand = translation_->Peek();
-    DLOG(INFO) << cand->text() << " cache/queue: " << cache_.size() << "/"
-               << queue.size();
     if (cand->type() == "phrase" || cand->type() == "user_phrase" ||
         cand->type() == "table" || cand->type() == "user_table" ||
         cand->type() == "completion") {
@@ -43,8 +41,6 @@ an<Phrase> ContextualTranslation::Evaluate(an<Phrase> phrase) {
   double weight = Grammar::Evaluate(preceding_text_, phrase->text(),
                                     phrase->weight(), is_rear, grammar_);
   phrase->set_weight(weight);
-  DLOG(INFO) << "contextual suggestion: " << phrase->text()
-             << " weight: " << phrase->weight();
   return phrase;
 }
 
@@ -55,7 +51,6 @@ static bool compare_by_weight_desc(const an<Phrase>& a, const an<Phrase>& b) {
 void ContextualTranslation::AppendToCache(vector<of<Phrase>>& queue) {
   if (queue.empty())
     return;
-  DLOG(INFO) << "appending to cache " << queue.size() << " candidates.";
   // 蓬萊：按鍵模型。最前面那一組（前面沒有整句）原本第一個是照打的詞時，重排之後第一個還是照打的：
   // 容錯的詞可以排第二以後，不搶第一（ScriptTranslation 已經把照打的排到第一個）
   const bool any_correction =

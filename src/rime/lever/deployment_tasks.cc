@@ -81,7 +81,6 @@ bool DetectModifications::Run(Deployer* deployer) {
 
 bool InstallationUpdate::Run(Deployer* deployer) {
   LOG(INFO) << "updating rime installation info.";
-  const path& shared_data_path(deployer->shared_data_dir);
   const path& user_data_path(deployer->user_data_dir);
   if (!fs::exists(user_data_path)) {
     LOG(INFO) << "creating user data dir: " << user_data_path;
@@ -360,7 +359,6 @@ bool SchemaUpdate::Run(Deployer* deployer) {
   }
 
   LOG(INFO) << "preparing dictionary '" << dict_name << "'.";
-  const path& user_data_path(deployer->user_data_dir);
   if (!MaybeCreateDirectory(deployer->staging_dir)) {
     return false;
   }
@@ -632,11 +630,8 @@ bool CleanOldLogFiles::Run(Deployer* deployer) {
   time_t now = time(NULL);
   strftime(ymd, sizeof(ymd), ".%Y%m%d", localtime(&now));
   string today(ymd);
-  DLOG(INFO) << "today: " << today;
 
   vector<string> dirs(google::GetLoggingDirectories());
-
-  DLOG(INFO) << "scanning " << dirs.size() << " temp directory for log files.";
 
   int removed = 0;
   const string& app_name = deployer->app_name;
@@ -646,7 +641,6 @@ bool CleanOldLogFiles::Run(Deployer* deployer) {
       continue;
     vector<path> files_to_remove;
     set<path> files_in_use;
-    DLOG(INFO) << "temp directory: " << dir;
     try {
       // preparing files
       for (const auto& entry : fs::directory_iterator(dir)) {
@@ -676,7 +670,6 @@ bool CleanOldLogFiles::Run(Deployer* deployer) {
       if (files_in_use.find(file.filename()) != files_in_use.end())
         continue;
       try {
-        DLOG(INFO) << "removing log file '" << file.filename() << "'.";
         // ensure write permission
         fs::permissions(file, fs::perms::owner_write);
         fs::remove(file);

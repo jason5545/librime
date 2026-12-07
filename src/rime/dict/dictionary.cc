@@ -158,8 +158,6 @@ an<DictEntry> DictEntryIterator::Peek() {
     // get next entry from current chunk
     const auto& chunk = query_result_->chunks[chunk_index_];
     const auto& e = chunk.entries[chunk.cursor];
-    DLOG(INFO) << "creating temporary dict entry '"
-               << chunk.table->GetEntryText(e) << "'.";
     entry_ = New<DictEntry>();
     entry_->code.assign(chunk.code.data(),
                         chunk.code.data() + chunk.code.size());
@@ -335,7 +333,6 @@ size_t Dictionary::LookupWords(DictEntryIterator* result,
                                bool predictive,
                                size_t expand_search_limit,
                                const hash_set<string>* blacklist) {
-  DLOG(INFO) << "lookup: " << str_code;
   if (!loaded())
     return 0;
   vector<Prism::Match> keys;
@@ -347,7 +344,6 @@ size_t Dictionary::LookupWords(DictEntryIterator* result,
       keys.push_back(match);
     }
   }
-  DLOG(INFO) << "found " << keys.size() << " matching keys thru the prism.";
   size_t code_length(str_code.length());
   for (auto& match : keys) {
     SpellingAccessor accessor(prism_->QuerySpelling(match.value));
@@ -368,7 +364,6 @@ size_t Dictionary::LookupWords(DictEntryIterator* result,
           continue;
         TableAccessor a = table->QueryWords(syllable_id);
         if (!a.exhausted()) {
-          DLOG(INFO) << "remaining code: " << remaining_code;
           result->AddChunk({table.get(), a, remaining_code});
         }
       }

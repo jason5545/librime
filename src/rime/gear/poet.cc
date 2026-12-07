@@ -205,7 +205,6 @@ an<Sentence> Poet::MakeSentenceWithStrategy(const WordGraph& graph,
     size_t start_pos = sv.first;
     if (states.find(start_pos) == states.end())
       continue;
-    DLOG(INFO) << "start pos: " << start_pos;
     const auto& source_state = states[start_pos];
     const auto update = [this, &states, &sv, start_pos, total_length,
                          &preceding_text](const Line& candidate) {
@@ -213,7 +212,6 @@ an<Sentence> Poet::MakeSentenceWithStrategy(const WordGraph& graph,
         size_t end_pos = ev.first;
         if (start_pos == 0 && end_pos == total_length)
           continue;  // exclude single word from the result
-        DLOG(INFO) << "end pos: " << end_pos;
         bool is_rear = end_pos == total_length;
         auto& target_state = states[end_pos];
         // extend candidates with dict entries on a valid edge.
@@ -228,9 +226,6 @@ an<Sentence> Poet::MakeSentenceWithStrategy(const WordGraph& graph,
           Line new_line{&candidate, entry.get(), end_pos, weight};
           Line& best = Strategy::BestLineToUpdate(target_state, new_line);
           if (best.empty() || compare_(best, new_line)) {
-            DLOG(INFO) << "updated line ending at " << end_pos
-                       << " with text: ..." << new_line.last_word()
-                       << " weight: " << new_line.weight;
             best = new_line;
           }
         }

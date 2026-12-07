@@ -166,7 +166,6 @@ ProcessResult ChordComposer::ProcessKeyEvent(const KeyEvent& key_event) {
     } else if (!engine_->context()->IsComposing() || !raw_sequence_.empty()) {
       // buffer raw input
       raw_sequence_.push_back(ch);
-      DLOG(INFO) << "update raw sequence: " << raw_sequence_;
     }
   }
   auto result = ProcessChordingKey(key_event);
@@ -257,7 +256,6 @@ void ChordComposer::OnContextUpdate(Context* ctx) {
     composing_ = false;
     if (!editing_chord_ || sending_chord_) {
       raw_sequence_.clear();
-      DLOG(INFO) << "clear raw sequence.";
     }
   }
 }
@@ -269,7 +267,6 @@ void ChordComposer::OnUnhandledKey(Context* ctx, const KeyEvent& key) {
   if ((key.modifier() & ~kShiftMask) == 0 && key.keycode() >= 0x20 &&
       key.keycode() <= 0x7e) {
     raw_sequence_.clear();
-    DLOG(INFO) << "clear raw sequence.";
   }
 }
 

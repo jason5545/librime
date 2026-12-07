@@ -276,7 +276,6 @@ bool LevelDb::Fetch(const string& key, string* value) {
 bool LevelDb::Update(const string& key, const string& value) {
   if (!loaded() || readonly())
     return false;
-  DLOG(INFO) << "update db entry: " << key << " => " << value;
   bool ok = db_->Update(key, value, in_transaction());
   version_ = NewVersion();
   if (!ok)
@@ -291,7 +290,6 @@ bool LevelDb::Update(const string& key, const string& value) {
 bool LevelDb::Erase(const string& key) {
   if (!loaded() || readonly())
     return false;
-  DLOG(INFO) << "erase db entry: " << key;
   bool ok = db_->Erase(key, in_transaction());
   version_ = NewVersion();
   if (!ok)

@@ -101,7 +101,6 @@ bool AbcSegmentor::JoinDigitLead(Segmentation* segmentation) {
 
 bool AbcSegmentor::Proceed(Segmentation* segmentation) {
   const string& input(segmentation->input());
-  DLOG(INFO) << "abc_segmentor: " << input;
   if (digit_lead_tones_ && JoinDigitLead(segmentation))
     return true;
   size_t j = segmentation->GetCurrentStartPosition();
@@ -130,7 +129,6 @@ bool AbcSegmentor::Proceed(Segmentation* segmentation) {
     // for the next character.
     expecting_an_initial = is_final || is_delimiter;
   }
-  DLOG(INFO) << "[" << j << ", " << k << ")";
   if (j < k) {
     Segment segment(j, k);
     segment.tags.insert("abc");

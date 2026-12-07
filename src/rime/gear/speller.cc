@@ -163,23 +163,21 @@ ProcessResult Speller::ProcessKeyEvent(const KeyEvent& key_event) {
       !AcceptsDigitTone(ctx, ch)) {
     return kNoop;
   }
-  // handles input beyond max_code_length when auto_select is false.
-  if (is_initial && AutoSelectAtMaxCodeLength(ctx)) {
-    DLOG(INFO) << "auto-select at max code length.";
-  } else if ((auto_clear_ == kClearMaxLength || auto_clear_ == kClearManual) &&
-             !KeepsDigitLead(ctx, ch) && AutoClear(ctx)) {
-    DLOG(INFO) << "auto-clear at max code when no candidate.";
+  // handles input beyond max_code_length when auto_select is false:
+  // auto-select at max code length, or else auto-clear when no candidate.
+  if (!(is_initial && AutoSelectAtMaxCodeLength(ctx)) &&
+      (auto_clear_ == kClearMaxLength || auto_clear_ == kClearManual) &&
+      !KeepsDigitLead(ctx, ch)) {
+    AutoClear(ctx);
   }
   // make a backup of previous conversion before modifying input
   Segment previous_segment;
   if (auto_select_ && ctx->HasMenu()) {
     previous_segment = ctx->composition().back();
   }
-  DLOG(INFO) << "add to input: '" << (char)ch << "', " << key_event.repr();
   ctx->PushInput(ch);
   ctx->BeginEditing();
   if (AutoSelectPreviousMatch(ctx, &previous_segment)) {
-    DLOG(INFO) << "auto-select previous match.";
     // after auto-selecting, if only the current non-initial key is left,
     // then it should be handled by other processors.
     if (!is_initial && ctx->composition().GetCurrentSegmentLength() == 1) {
@@ -187,10 +185,9 @@ ProcessResult Speller::ProcessKeyEvent(const KeyEvent& key_event) {
       return kNoop;
     }
   }
-  if (AutoSelectUniqueCandidate(ctx)) {
-    DLOG(INFO) << "auto-select unique candidate.";
-  } else if (auto_clear_ == kClearAuto && AutoClear(ctx)) {
-    DLOG(INFO) << "auto-clear when no candidate.";
+  // auto-select unique candidate, or else auto-clear when no candidate.
+  if (!AutoSelectUniqueCandidate(ctx) && auto_clear_ == kClearAuto) {
+    AutoClear(ctx);
   }
   return kAccepted;
 }

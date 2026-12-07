@@ -124,7 +124,6 @@ int UserDictManager::Export(const string& dict_name, const path& text_file) {
     LOG(ERROR) << ex.what();
     return -1;
   }
-  DLOG(INFO) << num_entries << " entries exported.";
   return num_entries;
 }
 
@@ -147,7 +146,6 @@ int UserDictManager::Import(const string& dict_name, const path& text_file) {
     LOG(ERROR) << ex.what();
     return -1;
   }
-  DLOG(INFO) << num_entries << " entries imported.";
   return num_entries;
 }
 

@@ -178,7 +178,6 @@ bool LazyTableTranslation::FetchMoreUserPhrases() {
   size_t count = user_dict_->LookupWords(&uter_, input_, true, user_dict_limit_,
                                          &user_dict_key_);
   if (count < user_dict_limit_) {
-    DLOG(INFO) << "all user dict entries obtained.";
     user_dict_limit_ = 0;  // no more try
   } else {
     user_dict_limit_ *= kExpandingFactor;
@@ -190,11 +189,8 @@ bool LazyTableTranslation::FetchMoreTableEntries() {
   if (!dict_ || limit_ == 0)
     return false;
   size_t previous_entry_count = iter_.entry_count();
-  DLOG(INFO) << "fetching more table entries: limit = " << limit_
-             << ", count = " << previous_entry_count;
   DictEntryIterator more;
   if (dict_->LookupWords(&more, input_, true, limit_, blacklist_) < limit_) {
-    DLOG(INFO) << "all table entries obtained.";
     limit_ = 0;  // no more try
   } else {
     limit_ *= kExpandingFactor;
@@ -245,8 +241,6 @@ an<Translation> TableTranslator::Query(const string& input,
                                        const Segment& segment) {
   if (!segment.HasAnyTagIn(tags_))
     return nullptr;
-  DLOG(INFO) << "input = '" << input << "', [" << segment.start << ", "
-             << segment.end << ")";
 
   FinishSession();
   RefreshBlacklist();
@@ -328,7 +322,6 @@ bool TableTranslator::Memorize(const CommitEntry& commit_entry) {
     if (encode_commit_history_) {
       const auto& history(engine_->context()->commit_history());
       if (!history.empty()) {
-        DLOG(INFO) << "history: " << history.repr();
         auto it = history.rbegin();
         if (it->type == "punct") {  // ending with punctuation
           ++it;
@@ -347,7 +340,6 @@ bool TableTranslator::Memorize(const CommitEntry& commit_entry) {
               phrase.c_str(), phrase.c_str() + phrase.length());
           if (static_cast<int>(phrase_length) > max_phrase_length_)
             break;
-          DLOG(INFO) << "phrase: " << phrase;
           encoder_->EncodePhrase(phrase, "0");
         }
       }
@@ -566,7 +558,6 @@ an<Translation> TableTranslator::MakeSentence(const string& input,
         auto& homographs = same_start_pos[end_pos];
         if (homographs.size() >= max_homographs_)
           continue;
-        DLOG(INFO) << "active input: " << active_input << "[0, " << len << ")";
         UserDictEntryIterator uter;
         string resume_key;
         string key = active_input.substr(0, len);
@@ -586,8 +577,6 @@ an<Translation> TableTranslator::MakeSentence(const string& input,
             // also provide words for manual composition
             // uter must not be consumed
             user_phrase_collector[consumed_length] = std::move(uter);
-            DLOG(INFO) << "user phrase[" << consumed_length << "] cached: "
-                       << user_phrase_collector[consumed_length].cache_size();
           }
         }
         if (resume_key > active_key &&
@@ -604,7 +593,6 @@ an<Translation> TableTranslator::MakeSentence(const string& input,
         auto& homographs = same_start_pos[end_pos];
         if (!homographs.empty())
           continue;
-        DLOG(INFO) << "active input: " << active_input << "[0, " << len << ")";
         UserDictEntryIterator uter;
         string resume_key;
         string key = active_input.substr(0, len);
@@ -624,8 +612,6 @@ an<Translation> TableTranslator::MakeSentence(const string& input,
             // also provide words for manual composition
             // uter must not be consumed
             user_phrase_collector[consumed_length] = std::move(uter);
-            DLOG(INFO) << "unity phrase[" << consumed_length << "] cached: "
-                       << user_phrase_collector[consumed_length].cache_size();
           }
         }
         if (resume_key > active_key &&
@@ -665,8 +651,6 @@ an<Translation> TableTranslator::MakeSentence(const string& input,
             // also provide words for manual composition
             // iter must not be consumed
             collector[consumed_length] = std::move(iter);
-            DLOG(INFO) << "table[" << consumed_length
-                       << "]: " << collector[consumed_length].entry_count();
           }
         }
       }

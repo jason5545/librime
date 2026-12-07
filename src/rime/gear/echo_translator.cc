@@ -29,8 +29,6 @@ EchoTranslator::EchoTranslator(const Ticket& ticket) : Translator(ticket) {}
 
 an<Translation> EchoTranslator::Query(const string& input,
                                       const Segment& segment) {
-  DLOG(INFO) << "input = '" << input << "', [" << segment.start << ", "
-             << segment.end << ")";
   if (input.empty()) {
     return nullptr;
   }

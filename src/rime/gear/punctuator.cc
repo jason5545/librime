@@ -123,7 +123,6 @@ ProcessResult Punctuator::ProcessKeyEvent(const KeyEvent& key_event) {
   auto punct_definition = config_.GetPunctDefinition(key);
   if (!punct_definition)
     return kNoop;
-  DLOG(INFO) << "punct key: '" << key << "'";
   if (AlternatePunct(key, punct_definition)) {
     return kAccepted;
   }
@@ -142,7 +141,6 @@ bool Punctuator::ConvertDigitSeparator(char ch) {
   }
   Context* ctx = engine_->context();
   if (ctx->composition().empty() && is_after_number(ctx)) {
-    DLOG(INFO) << "convert punct in number: " << ch;
     ctx->PushInput(ch) && punctuation_is_translated(ctx, "punct_number") &&
         (config_.digit_separator_commit() ? ctx->Commit()
                                           : ctx->composition().Forward());
@@ -167,7 +165,6 @@ bool Punctuator::ReconvertDigitSeparatorAsPunct(const string& key) {
       segment.tags.erase("punct_number");
       segment.tags.insert("punct");
       segment.status = Segment::kVoid;
-      DLOG(INFO) << "reconvert punct, key = " << key;
       ctx->ReopenPreviousSegment();
       return true;
     }
@@ -191,7 +188,6 @@ bool Punctuator::AlternatePunct(const string& key,
       LOG(ERROR) << "missing candidate for punctuation '" << key << "'.";
       return false;
     }
-    DLOG(INFO) << "alternating punctuation '" << key << "'.";
     (segment.selected_index += 1) %= segment.menu->candidate_count();
     segment.status = Segment::kGuess;
     return true;
@@ -228,7 +224,6 @@ bool Punctuator::PairPunct(const an<ConfigItem>& definition) {
       LOG(ERROR) << "missing candidate for paired punctuation.";
       return false;
     }
-    DLOG(INFO) << "alternating paired punctuation.";
     auto& oddness(oddness_[definition]);
     (segment.selected_index += oddness) %= 2;
     oddness = 1 - oddness;
@@ -268,8 +263,6 @@ bool PunctSegmentor::Proceed(Segmentation* segmentation) {
     } else {
       segment.tags.insert("punct");
     }
-    DLOG(INFO) << "add a punctuation segment [" << segment.start << ", "
-               << segment.end << ")";
     segmentation->AddSegment(segment);
   }
   return false;  // exclusive
@@ -339,7 +332,6 @@ an<Translation> PunctTranslator::Query(const string& input,
   auto definition = config_.GetPunctDefinition(input);
   if (!definition)
     return nullptr;
-  DLOG(INFO) << "populating punctuation candidates for '" << input << "'.";
   auto translation =
       TranslateUniquePunct(input, segment, As<ConfigValue>(definition));
   if (!translation)

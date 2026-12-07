@@ -124,7 +124,6 @@ struct DfsState {
     return NextEntry();
   }
   bool Backdate(const string& prefix) {
-    DLOG(INFO) << "backdate; prefix: " << prefix;
     if (!accessor->Reset()) {
       LOG(WARNING) << "backdating failed for '" << prefix << "'.";
       return false;
@@ -243,7 +242,6 @@ void DfsState::RecruitEntry(size_t pos,
     } else {
       e->code = code;
     }
-    DLOG(INFO) << "add entry at pos " << pos;
     if (tone_edges > 0)
       tone_entries.insert(e.get());  // 蓬萊 0082
     query_result[pos].push_back(e);
@@ -383,7 +381,6 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
   if (!index) {
     return;
   }
-  DLOG(INFO) << "dfs lookup starts from " << current_pos;
   // 蓬萊：簡拼的頂點一次 40–90 個音節，接在前綴後面的學習紀錄通常只有幾筆、對得上的不到 2%。
   // 有記憶體副本時，先找出前綴在陣列裡的範圍 [lo, hi)（最上層是整個陣列；下一層從上一層停的那一筆往兩邊找），
   // 每個音節找範圍裡第一筆 ≥「前綴＋音節＋空白」的：跟 ForwardScan 的 Jump 落在同一筆（整個陣列的
@@ -479,9 +476,6 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
                          hi == rows->size() && hi < UINT32_MAX;
   for (size_t k = 0; k < num_syllables; ++k) {
     const auto& spelling = *(spellings.begin() + k);
-    DLOG(INFO) << "prefix: '" << current_prefix << "'"
-               << ", syll_id: " << spelling.first
-               << ", num_spellings: " << spelling.second.size();
     if (filter) {
       const string& syllable = SyllableSpelling(spelling.first);
       if (syllable.empty()) {  // AppendSyllableToPrefix 失敗：原本直接換下一個音節
@@ -612,9 +606,7 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
       // 蓬萊 0082：走過補上去的邊、音節又太少的詞不收（打 ㄅㄚˇ 收到學過的「吧」ㄅㄚ˙、打 ㄉㄜ˙ ㄉㄠˋ 收到「得到」）
       const bool tone_ok = state->tone_edges == 0 ||
                            state->depth() >= kToneSiblingMinSyllables;
-      DLOG(INFO) << "edge: [" << current_pos << ", " << end_pos << ")";
       if (prefix != *state->key) {  // 'a b c |d ' > 'a b c \tabracadabra'
-        DLOG(INFO) << "forward scanning for '" << prefix << "'.";
         if (filter) {
           // 蓬萊：整個陣列裡第一筆 ≥ prefix 的就是落點 present_index（前面的都比較小），
           // 跟 Jump(prefix) 再讀一筆的結果相同，不用再二分搜尋
@@ -624,7 +616,6 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
         }
       }
       while (state->IsExactMatch(prefix)) {  // 'b |e ' vs. 'b e \tBe'
-        DLOG(INFO) << "match found for '" << prefix << "'.";
         if (tone_ok)
           state->RecruitEntry(end_pos);
         if (!state->NextEntry())  // reached the end of db
@@ -635,7 +626,6 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
         if (state->predict_word_from_depth != 0 &&
             state->depth() >= state->predict_word_from_depth) {
           while (state->IsPrefixMatch(prefix)) {
-            DLOG(INFO) << "prefix match found for '" << prefix << "'.";
             if (syllabary_.empty()) {
               Syllabary syllabary;
               if (!table_->GetSyllabary(&syllabary)) {
@@ -731,14 +721,10 @@ an<UserDictEntryCollector> UserDictionary::Lookup(
                             });
     if (state.predict_word_from_depth) {
       if (!entries.empty() && entries.front()->IsPredictiveMatch()) {
-        DLOG(INFO) << "front entry is predictive match: "
-                   << entries.front()->text;
         auto found =
             std::find_if(entries.begin(), entries.end(),
                          [](const auto& e) { return e->IsExactMatch(); });
         if (found != entries.end()) {
-          DLOG(INFO) << "rotating exact match entry to front: "
-                     << (*found)->text;
           std::rotate(entries.begin(), found, found + 1);
         }
       }
@@ -773,11 +759,9 @@ size_t UserDictionary::LookupWords(UserDictEntryIterator* result,
       *resume_key = kEnd;
       return 0;
     }
-    DLOG(INFO) << "resume lookup after: " << key;
   }
   string last_key(key);
   while (accessor->GetNextRecord(&key, &value)) {
-    DLOG(INFO) << "key : " << key << ", value: " << value;
     bool is_exact_match = (len < key.length() && key[len] == ' ');
     if (!is_exact_match && !predictive) {
       key = last_key;
@@ -805,7 +789,6 @@ size_t UserDictionary::LookupWords(UserDictEntryIterator* result,
   }
   if (resume_key) {
     *resume_key = key;
-    DLOG(INFO) << "resume key reset to: " << *resume_key;
   }
   return count;
 }
@@ -1213,11 +1196,6 @@ an<DictEntry> UserDictionary::CreateDictEntry(const string& key,
   if (full_code) {
     *full_code = key.substr(0, separator_pos);
   }
-  DLOG(INFO) << "text = '" << e->text << "', code_len = " << e->code.size()
-             << ", weight = " << e->weight
-             << ", quality_len = " << e->quality_len
-             << ", commit_count = " << e->commit_count
-             << ", present_tick = " << present_tick;
   return e;
 }
 

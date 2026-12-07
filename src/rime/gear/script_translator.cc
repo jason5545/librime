@@ -1154,8 +1154,6 @@ an<Translation> ScriptTranslator::Query(const string& input,
     return forget;
   if (!segment.HasAnyTagIn(tags_))
     return forget;
-  DLOG(INFO) << "input = '" << input << "', [" << segment.start << ", "
-             << segment.end << ")";
   // 蓬萊：開頭是 raw_lead_keys 的鍵（/）：組不成中文，只給按鍵原字
   if (segment.start == 0 && RawLead(input)) {
     auto raw = TranslateRawLead(input, segment);
@@ -1997,10 +1995,6 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   }
 
   bool has_at_least_two_syllables = syllable_graph.edges.size() >= 2;
-  DLOG(INFO) << "consumed: " << consumed
-             << ", has_reliable_phrase: " << has_reliable_phrase
-             << ", has_reliable_user_phrase: " << has_reliable_user_phrase
-             << ", has_at_least_two_syllables: " << has_at_least_two_syllables;
   // make sentences when there is no exact-matching phrase candidate
   if (has_at_least_two_syllables && !has_reliable_phrase &&
       !has_reliable_user_phrase) {
@@ -2305,8 +2299,6 @@ iter_incremented:
         ++user_phrase_iter_;
       goto iter_incremented;
     }
-    DLOG(INFO) << "user phrase '" << entry->text
-               << "', code length: " << user_phrase_code_length;
     candidate_source_ = kUserPhrase;
     candidate_ =
         New<Phrase>(translator_->language(),
@@ -2340,8 +2332,6 @@ iter_incremented:
         ++phrase_iter_;
       goto iter_incremented;
     }
-    DLOG(INFO) << "phrase '" << entry->text
-               << "', code length: " << phrase_code_length;
     candidate_source_ = kSysPhrase;
     candidate_ =
         New<Phrase>(translator_->language(),

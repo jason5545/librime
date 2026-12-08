@@ -74,7 +74,10 @@ Navigator::Navigator(const Ticket& ticket)
   // 蓬萊：切點給前端（手機的展開候選面板列「分段」），見 PublishStops
   formatter_.Load(config->GetList("translator/preedit_format"));
   update_connection_ = engine_->context()->update_notifier().connect(
-      [this](Context* ctx) { PublishStops(ctx); });
+      [this](Context* ctx) {
+        PublishStops(ctx);
+        PublishReadings(ctx);
+      });
 }
 
 Navigator::~Navigator() {
@@ -289,6 +292,41 @@ void Navigator::PublishStops(Context* ctx) {
     }
   }
   published_input_ = value.empty() ? string() : input;
+  if (ctx->get_property(kProperty) != value)
+    ctx->set_property(kProperty, value);
+}
+
+// 蓬萊（0101）：讀音候選。手機的展開候選面板左欄照 Gboard 列「下一個還沒定下來的音節有哪些讀法」，點一個
+// 前端就把輸入的那一段換成完整的拼法。前端設了 property penglai_reading_candidates=1 才算（貂毫不設，
+// 電腦上整條路不走），寫進 property penglai_readings：第一行「起點\t終點\t整段輸入」，之後每行
+// 「讀音\t完整拼法（按鍵）」；沒有對象是空字串。照畫面上排最前面的整句翻譯器候選算（過濾器重排之後的順序）
+void Navigator::PublishReadings(Context* ctx) {
+  static const string kFlag = "penglai_reading_candidates";
+  static const string kProperty = "penglai_readings";
+  static const string kLocks = "penglai_reading_locks";
+  // 鎖住的讀音只管這一次組字：送出、清掉之後就不留（ScriptSyllabifier::ApplyReadingLocks 讀它）
+  if (!ctx->IsComposing() && !ctx->get_property(kLocks).empty())
+    ctx->set_property(kLocks, string());
+  if (ctx->get_property(kFlag) != "1")
+    return;
+  string value;
+  const string& input = ctx->input();
+  if (ctx->IsComposing() && !input.empty() && !ctx->composition().empty()) {
+    const Segment& seg = ctx->composition().back();
+    if (seg.status < Segment::kSelected && seg.menu) {
+      // 前面幾個可能是別的翻譯器的候選（自訂詞、英文），往後找到第一個整句翻譯器的
+      for (size_t i = 0; i < 5; ++i) {
+        auto cand = seg.GetCandidateAt(i);
+        if (!cand)
+          break;
+        auto phrase = As<Phrase>(Candidate::GetGenuineCandidate(cand));
+        if (phrase && phrase->syllabifier() && !phrase->code().empty()) {
+          value = phrase->syllabifier()->Readings(*phrase, input);
+          break;
+        }
+      }
+    }
+  }
   if (ctx->get_property(kProperty) != value)
     ctx->set_property(kProperty, value);
 }

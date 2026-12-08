@@ -140,6 +140,9 @@ class ScriptTranslator : public Translator,
   bool DigitLeadReady() const;
   // 蓬萊：整句後面排幾個前段的詞（前端設的 property penglai_head_phrases，1–9；沒設是 0，不排）
   size_t HeadPhraseCount() const;
+  // 蓬萊（0101）：讀音候選用：音節的讀音（詞典碼的字）、打完整是哪幾個鍵
+  string SyllableText(SyllableId id);
+  const string& NormalSpelling(SyllableId id);
   an<Translation> TranslateDigitLead(const string& input,
                                      const Segment& segment);
   // 開頭是 translator/raw_lead_keys 裡的鍵（/，ㄥ 開頭的音節只有「鞥」）、第二鍵不是聲調鍵：
@@ -213,7 +216,9 @@ class ScriptTranslator : public Translator,
   bool PrepareGlueSpellings();
   TypingStyleMode typing_style_mode_ = TypingStyleMode::kOff;
   vector<string> glue_syllables_;       // 罕用黏合音節（注音，跟詞典的碼一樣）
-  an<Projection> speller_projection_;  // speller/algebra：算罕用黏合音節的正常拼法
+  // speller/algebra：算罕用黏合音節的正常拼法、讀音候選的完整拼法（用到才載入）
+  an<Projection> speller_projection_;
+  hash_map<SyllableId, string> normal_spellings_;
   bool glue_ready_ = false;
   hash_set<SyllableId> glue_spelling_ids_;  // 那些正常拼法在 prism 裡的編號
   an<TypingStyleTracker> typing_style_tracker_;

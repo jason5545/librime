@@ -231,10 +231,12 @@ class ScriptSyllabifier : public PhraseSyllabifier {
 
   Spans Syllabify(const Phrase* phrase) override;
   Spans SyllabifyRange(size_t from, size_t to) override;
+  string Readings(const Phrase& first, const string& context_input) override;
   // 蓬萊：打法偵測。這個候選每個音節在音節圖上的邊：正常拼法（打完整、有聲調；罕用黏合音節改成簡拼類型的
   // 也算，照那段按鍵查 prism）加到 normal，其他（只打第一個、完整不帶聲調、聲母＋聲調）加到 other；英文字母的假音節不算
   void CountSpellingTypes(const Phrase& phrase, int* normal, int* other) const;
   size_t BuildSyllableGraph(Prism& prism);
+  void ApplyReadingLocks();
   string GetPreeditString(const Phrase& cand) const;
   string GetOriginalSpelling(const Phrase& cand) const;
   bool IsCorrection(const Code& code, size_t code_length) const;
@@ -706,7 +708,16 @@ bool same_edges(const EndVertexMap& a,
 // 新舊音節圖第一個不同的位置：從那個位置出去的邊不同，或到了任一邊的結尾（interpreted_length）。
 // 查詞只讀 indices（edges 轉置來的）和 interpreted_length，位置都 < D 時兩邊讀到的一樣
 size_t first_difference(const SyllableGraph& a, const SyllableGraph& b) {
-  const size_t limit = (std::min)(a.interpreted_length, b.interpreted_length);
+  size_t limit = (std::min)(a.interpreted_length, b.interpreted_length);
+  // 鎖住讀音的位置不同（0101）：邊一樣，學習紀錄查到的也可能不同，從最前面不同的那個位置起算不同
+  if (a.locked != b.locked) {
+    for (size_t pos : a.locked)
+      if (!b.locked.count(pos))
+        limit = (std::min)(limit, pos);
+    for (size_t pos : b.locked)
+      if (!a.locked.count(pos))
+        limit = (std::min)(limit, pos);
+  }
   auto i = a.edges.begin();
   auto j = b.edges.begin();
   for (; i != a.edges.end() && j != b.edges.end(); ++i, ++j) {
@@ -733,6 +744,13 @@ bool same_suffix_graph(const SyllableGraph& a,
   if (a.interpreted_length != b.interpreted_length + offset ||
       a.input_length != b.input_length + offset)
     return false;
+  // 鎖住讀音的位置（0101）也要對得上
+  for (size_t pos : b.locked)
+    if (!a.locked.count(pos + offset))
+      return false;
+  for (size_t pos : a.locked)
+    if (pos >= offset && !b.locked.count(pos - offset))
+      return false;
   auto i = a.edges.lower_bound(offset);
   auto j = b.edges.begin();
   for (; i != a.edges.end() && j != b.edges.end(); ++i, ++j) {
@@ -1737,6 +1755,108 @@ Spans ScriptSyllabifier::SyllabifyRange(size_t from, size_t to) {
   return result;
 }
 
+// 蓬萊（0101）：讀音候選。沿著候選 first 的音節一個一個看，第一個「這段按鍵還有不只一種讀法」的音節
+// （只打第一個注音、沒打聲調）就是對象；列出它的讀法：這個候選用的那個排最前，其他照這個位置起頭的詞
+// （學習紀錄、詞典）裡那個讀法最好的比重排。回傳要寫進 property penglai_readings 的字串：
+// 第一行「起點\t終點\t整段輸入」（輸入的位置），之後每行「讀音\t完整拼法（按鍵）」；沒有對象是空字串。只讀
+string ScriptSyllabifier::Readings(const Phrase& first,
+                                   const string& context_input) {
+  // 最多列這麼多個讀法（只打一個聲母時，那個聲母的音節加聲調有幾十個）
+  const size_t kMax = 32;
+  // 排順序時每種長度的詞條最多看這麼多個（照比重由大到小來的）
+  const size_t kScan = 256;
+  if (first.start() != start_ || first.code().empty() ||
+      first.end() <= start_)
+    return string();
+  vector<PathEdge> path;
+  if (!FindPath(first.code(), 0, first.end() - start_, &path))
+    return string();
+  const auto& graph = syllable_graph_;
+  for (const PathEdge& e : path) {
+    auto from = graph.edges.find(e.start);
+    if (from == graph.edges.end())
+      continue;
+    auto to = from->second.find(e.end);
+    if (to == from->second.end())
+      continue;
+    // 這一段按鍵可以是哪些音節：容錯修出來的不算（那是猜打錯鍵，不是這幾個鍵的讀法），
+    // 只有「完整音節沒打聲調」補上聲調的那幾個算（ㄋㄧ 可以是 ㄋㄧˇ、ㄋㄧˊ…）
+    hash_set<SyllableId> ids;
+    for (const auto& spelling : to->second) {
+      if (!spelling.second.is_correction ||
+          graph.weak_untoned.count(
+              std::make_tuple(e.start, e.end, spelling.first)))
+        ids.insert(spelling.first);
+    }
+    ids.insert(e.id);
+    if (ids.size() < 2)
+      continue;
+    // 這段按鍵剛好是這個候選那個讀法的完整拼法（ㄕˋ 打 ㄕ＋ˋ，同時也是 ㄕㄤˋ 這些的簡拼）：算定下來了，
+    // 不然點了「ㄕˋ」之後這一欄還停在同一個音節
+    if (input_.compare(e.start, e.end - e.start,
+                       translator_->NormalSpelling(e.id)) == 0)
+      continue;
+    // 每個讀法在這個位置起頭的詞（學習紀錄、詞典）裡最好的比重
+    hash_map<SyllableId, double> best;
+    auto scan = [&](auto collector) {
+      if (!collector)
+        return;
+      for (auto& same_end : *collector) {
+        for (size_t n = 0; n < kScan && !same_end.second.exhausted(); ++n) {
+          auto entry = same_end.second.Peek();
+          if (entry && !entry->code.empty() && ids.count(entry->code.front())) {
+            auto found = best.find(entry->code.front());
+            if (found == best.end())
+              best[entry->code.front()] = entry->weight;
+            else if (entry->weight > found->second)
+              found->second = entry->weight;
+          }
+          if (!same_end.second.Next())
+            break;
+        }
+      }
+    };
+    if (UserDictionary* user_dict = translator_->user_dict()) {
+      if (user_dict->loaded())
+        scan(user_dict->Lookup(graph, e.start,
+                               translator_->max_user_phrase_syllables()));
+    }
+    if (Dictionary* dict = translator_->dict()) {
+      if (dict->loaded())
+        scan(dict->Lookup(graph, e.start, &translator_->blacklist()));
+    }
+    vector<pair<double, SyllableId>> ranked;
+    for (const auto& b : best) {
+      if (b.first != e.id)
+        ranked.push_back({-b.second, b.first});
+    }
+    // 比重一樣時照音節編號，每次順序都一樣
+    std::sort(ranked.begin(), ranked.end());
+    vector<SyllableId> order{e.id};
+    for (const auto& r : ranked)
+      order.push_back(r.second);
+    string lines;
+    size_t count = 0;
+    for (SyllableId id : order) {
+      if (count >= kMax)
+        break;
+      const string text = translator_->SyllableText(id);
+      const string& spelling = translator_->NormalSpelling(id);
+      // 英文的假音節（ㄇ~）不是讀音
+      if (text.empty() || spelling.empty() || text.find('~') != string::npos)
+        continue;
+      lines += "\n" + text + "\t" + spelling;
+      ++count;
+    }
+    // 只列得出一個就不用選，看下一個音節
+    if (count < 2)
+      continue;
+    return std::to_string(start_ + e.start) + "\t" +
+           std::to_string(start_ + e.end) + "\t" + context_input + lines;
+  }
+  return string();
+}
+
 void ScriptSyllabifier::CountSpellingTypes(const Phrase& phrase,
                                            int* normal,
                                            int* other) const {
@@ -1793,8 +1913,87 @@ size_t ScriptSyllabifier::BuildSyllableGraph(Prism& prism) {
   }
   TouchScope touch_scope(touches, start_,
                          touches && translator_->typing_style() == "full");
-  return (size_t)syllabifier_.BuildSyllableGraph(input_, prism,
-                                                 &syllable_graph_);
+  syllable_graph_.locked.clear();
+  const size_t consumed = (size_t)syllabifier_.BuildSyllableGraph(
+      input_, prism, &syllable_graph_);
+  ApplyReadingLocks();
+  return consumed;
+}
+
+// 蓬萊（0101）：鎖住讀音。手機的展開候選面板點了一個讀音候選，前端把那一段輸入換成完整的拼法，同時把
+// 「起點\t終點\t那段按鍵」（輸入的位置，一行一個）寫進 property penglai_reading_locks。這裡照著修音節圖：
+// 那一段只留照打的正常拼法（按鍵模型的容錯、「聲母＋聲調」當簡拼的展開都拿掉），跨過那一段或落在裡面的邊
+// 也拿掉，所以那個位置一定是那個讀音。按鍵對不上（刪過、改過）的那一行不算。沒設這個屬性時什麼都不做
+void ScriptSyllabifier::ApplyReadingLocks() {
+  Context* ctx = translator_->input_context();
+  if (!ctx)
+    return;
+  const string locks = ctx->get_property("penglai_reading_locks");
+  if (locks.empty())
+    return;
+  bool changed = false;
+  std::istringstream lines(locks);
+  string line;
+  while (std::getline(lines, line)) {
+    const size_t tab1 = line.find('\t');
+    const size_t tab2 =
+        tab1 == string::npos ? string::npos : line.find('\t', tab1 + 1);
+    if (tab2 == string::npos)
+      continue;
+    size_t lock_start = 0;
+    size_t lock_end = 0;
+    try {
+      lock_start = std::stoul(line.substr(0, tab1));
+      lock_end = std::stoul(line.substr(tab1 + 1, tab2 - tab1 - 1));
+    } catch (...) {
+      continue;
+    }
+    const string text = line.substr(tab2 + 1);
+    if (lock_start < start_ || lock_end <= lock_start)
+      continue;
+    const size_t s = lock_start - start_;
+    const size_t e = lock_end - start_;
+    if (e > input_.length() || text.length() != e - s ||
+        input_.compare(s, e - s, text) != 0)
+      continue;
+    auto from = syllable_graph_.edges.find(s);
+    if (from == syllable_graph_.edges.end())
+      continue;
+    auto to = from->second.find(e);
+    if (to == from->second.end())
+      continue;
+    auto exact = [](const EdgeProperties& props) {
+      return props.type == kNormalSpelling && !props.is_correction;
+    };
+    if (std::none_of(to->second.begin(), to->second.end(),
+                     [&](const auto& x) { return exact(x.second); }))
+      continue;
+    for (auto it = to->second.begin(); it != to->second.end();) {
+      if (exact(it->second))
+        ++it;
+      else
+        it = to->second.erase(it);
+    }
+    for (auto a = syllable_graph_.edges.begin();
+         a != syllable_graph_.edges.end();) {
+      if (a->first < e) {
+        for (auto b = a->second.begin(); b != a->second.end();) {
+          if (b->first > s && !(a->first == s && b->first == e))
+            b = a->second.erase(b);
+          else
+            ++b;
+        }
+      }
+      if (a->second.empty())
+        a = syllable_graph_.edges.erase(a);
+      else
+        ++a;
+    }
+    syllable_graph_.locked.insert(s);
+    changed = true;
+  }
+  if (changed)
+    syllabifier_.Retranspose(&syllable_graph_);
 }
 
 bool ScriptSyllabifier::IsCorrection(const Code& code,
@@ -3199,6 +3398,47 @@ size_t ScriptTranslator::HeadPhraseCount() const {
   return value.size() == 1 && value[0] >= '1' && value[0] <= '9'
              ? static_cast<size_t>(value[0] - '0')
              : 0;
+}
+
+// 蓬萊（0101）：讀音候選（ScriptSyllabifier::Readings、Navigator::PublishReadings）用的兩個查法
+string ScriptTranslator::SyllableText(SyllableId id) {
+  vector<string> syllables;
+  Code code;
+  code.push_back(id);
+  if (!dict_ || !dict_->Decode(code, &syllables) || syllables.empty())
+    return string();
+  return syllables.front();
+}
+
+// 這個音節打完整（聲母、韻母、聲調都打）是哪幾個鍵：照 speller/algebra 把音節推一次，取正常拼法
+// （不是簡拼、容錯）裡最短的那個。每個音節只算一次
+const string& ScriptTranslator::NormalSpelling(SyllableId id) {
+  auto found = normal_spellings_.find(id);
+  if (found != normal_spellings_.end())
+    return found->second;
+  string& result = normal_spellings_[id];
+  const string syllable = SyllableText(id);
+  if (syllable.empty())
+    return result;
+  if (!speller_projection_) {
+    auto projection = New<Projection>();
+    Config* config = engine_->schema()->config();
+    if (!config || !projection->Load(config->GetList("speller/algebra")))
+      return result;
+    speller_projection_ = projection;
+  }
+  Script script;
+  script.AddSyllable(syllable);
+  speller_projection_->Apply(&script);
+  for (const auto& spelling : script) {
+    for (const auto& s : spelling.second) {
+      if (s.str == syllable && s.properties.type == kNormalSpelling &&
+          !s.properties.is_correction &&
+          (result.empty() || spelling.first.length() < result.length()))
+        result = spelling.first;
+    }
+  }
+  return result;
 }
 
 bool ScriptTranslator::DigitLeadReady() const {

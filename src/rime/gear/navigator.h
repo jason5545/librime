@@ -49,6 +49,7 @@ class Navigator : public Processor, public KeyBindingProcessor<Navigator, 2> {
   void BeginMove(Context* ctx);
   void CollectSpans(Context* ctx, Spans* spans);
   void PublishStops(Context* ctx);
+  void PublishReadings(Context* ctx);
   bool JumpLeft(Context* ctx, size_t start_pos = 0, bool loop = false);
   bool JumpRight(Context* ctx, size_t start_pos = 0, bool loop = false);
   bool MoveLeft(Context* ctx);

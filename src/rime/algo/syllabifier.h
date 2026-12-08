@@ -207,6 +207,9 @@ struct SyllableGraph {
   set<std::tuple<size_t, size_t, SyllableId>> weak;
   // 蓬萊：其中沒打聲調的（模糊音）：只打首注音也可能長這樣，照打合法時修過的詞一律不搶第一（不管 valid_first）
   set<std::tuple<size_t, size_t, SyllableId>> weak_untoned;
+  // 蓬萊（0101）：鎖住讀音的音節從哪些位置開始（ScriptSyllabifier::ApplyReadingLocks）。那個位置出去只剩照打的
+  // 那個讀音，學習紀錄也不再放寬成同音節的其他聲調（UserDictionary::AddToneSiblings）
+  set<size_t> locked;
 };
 
 class Syllabifier {
@@ -228,6 +231,12 @@ class Syllabifier {
   // 部署出來的 prism 逐位元組相同的結果，只是改成打字時決定（照打法開關）。nullptr＝不改
   void SetGlueSpellings(const hash_set<SyllableId>* spellings) {
     glue_spellings_ = spellings;
+  }
+
+  // 蓬萊（0101）：圖建好之後又拿掉了一些邊（鎖住讀音）時，照剩下的邊重建查詞用的索引
+  void Retranspose(SyllableGraph* graph) {
+    graph->indices.clear();
+    Transpose(graph);
   }
 
  protected:

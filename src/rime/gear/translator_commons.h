@@ -57,6 +57,11 @@ class PhraseSyllabifier {
   // 蓬萊（0081）：from 到 to 這段照打的音節切點（不看哪個候選），← → 沒有候選可借切點時用。
   // 預設不切（跟上游一樣）
   virtual Spans SyllabifyRange(size_t from, size_t to) { return Spans(); }
+  // 蓬萊（0101）：讀音候選。照這個候選的音節找第一個還有不只一種讀法的音節，列出它的讀法
+  // （格式見 Navigator::PublishReadings）；預設沒有
+  virtual string Readings(const Phrase& phrase, const string& context_input) {
+    return string();
+  }
 };
 
 //

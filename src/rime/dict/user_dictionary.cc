@@ -1046,6 +1046,9 @@ void UserDictionary::AddToneSiblings(const SyllableGraph& syll_graph,
   vector<pair<SyllableId, size_t>> seen;  // 補過的（音節, 終點）：兩個聲調補到同一個輕聲時只補一次
   for (auto it = syll_graph.indices.lower_bound(start_pos);
        it != syll_graph.indices.end(); ++it) {
+    // 鎖住讀音的音節（0101）：使用者指定了聲調，不放寬
+    if (!syll_graph.locked.empty() && syll_graph.locked.count(it->first))
+      continue;
     const SpellingIndex& index = it->second;
     all.clear();
     seen.clear();

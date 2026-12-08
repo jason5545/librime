@@ -41,6 +41,8 @@ class RIME_DLL DictEntryIterator : public DictEntryFilterBinder {
   bool Skip(size_t num_entries);
   bool exhausted() const;
   size_t entry_count() const { return entry_count_; }
+  // 蓬萊：位置獨立的副本（一般的複製共用同一份查詢結果，動一個另一個跟著動）：先看後面幾個詞、不動原本的用
+  DictEntryIterator Fork() const;
   // 蓬萊：還有詞沒出的碼（一個 chunk 一個碼；第二個參數是不是聯想補完）逐一交給 f，有一個回 true 就回 true；不移動位置
   bool AnyRemainingCode(const std::function<bool(const Code&, bool)>& f) const;
 

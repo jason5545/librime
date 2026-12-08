@@ -344,8 +344,15 @@ class ScriptTranslation : public Translation {
                             const an<Phrase>& selected,
                             const string& preceding_text,
                             bool* evaluated);
+  // 蓬萊：整句第一個詞那一段（這份翻譯的起點到第一個詞的結尾）的詞，最多 count 個：整句自己的第一個詞排最前，
+  // 接著照平常的順序（學習紀錄、詞典）；容錯來的、聯想補完的不算。第一個詞超過四個音節（學過的長句整段是
+  // 一個詞條）時，改取整句開頭最長、四個音節以內的詞那一段。只讀，不移動出候選的位置
+  // （HeadTranslation 把它們排在整句後面）
+  vector<an<Phrase>> HeadPhrases(const Sentence& sentence, size_t count);
 
  protected:
+  // 候選的組字區文字、註解（修成的讀音、原本的拼法）；chinese：照音節切（英文候選不用）
+  void Decorate(const an<Phrase>& candidate, bool chinese);
   bool CheckEmpty();
   bool IsNormalSpelling() const;
   bool PrepareCandidate();
@@ -538,6 +545,59 @@ class KeylidTranslation : public Translation {
   size_t max_;
   bool filled_ = false;
   deque<an<Candidate>> queue_;
+};
+
+// 蓬萊：整句後面排前段的詞（手機的候選列照 Gboard：整句｜前段的詞｜前段的詞）。前端設了 property
+// penglai_head_phrases（個數）才包這一層，沒設時整條路都不走。第一個候選是兩個詞以上的整句時，接著出
+// 整句第一個詞那一段的詞（ScriptTranslation::HeadPhrases），然後才是原本的第二個候選；後面輪到一樣的字時跳過
+// （裡面的 DistinctTranslation 本來就不出重複的字）。包在前文重排外面：裡面的順序不變
+class HeadTranslation : public Translation {
+ public:
+  HeadTranslation(an<Translation> inner,
+                  an<ScriptTranslation> source,
+                  size_t count)
+      : inner_(std::move(inner)), source_(std::move(source)), count_(count) {
+    set_exhausted(inner_->exhausted());
+  }
+  bool Next() override {
+    if (exhausted())
+      return false;
+    if (!head_.empty()) {
+      head_.pop_front();
+    } else {
+      auto current = inner_->Peek();
+      inner_->Next();
+      if (first_) {
+        first_ = false;
+        if (auto sentence = As<Sentence>(current)) {
+          for (const auto& phrase : source_->HeadPhrases(*sentence, count_)) {
+            head_.push_back(phrase);
+            texts_.insert(phrase->text());
+          }
+        }
+      }
+    }
+    if (head_.empty()) {
+      while (!texts_.empty() && !inner_->exhausted() &&
+             texts_.count(inner_->Peek()->text()))
+        inner_->Next();
+    }
+    set_exhausted(head_.empty() && inner_->exhausted());
+    return !exhausted();
+  }
+  an<Candidate> Peek() override {
+    if (exhausted())
+      return nullptr;
+    return head_.empty() ? inner_->Peek() : head_.front();
+  }
+
+ private:
+  an<Translation> inner_;
+  an<ScriptTranslation> source_;
+  size_t count_;
+  bool first_ = true;
+  deque<an<Candidate>> head_;
+  set<string> texts_;
 };
 
 // 蓬萊：跨按鍵沿用的整句材料。
@@ -1153,6 +1213,10 @@ an<Translation> ScriptTranslator::Query(const string& input,
   an<Translation> deduped = New<DistinctTranslation>(result);
   if (contextual_suggestions_) {
     deduped = poet_->ContextualWeighted(deduped, input, segment.start, this);
+  }
+  // 蓬萊：整句後面排前段的詞（前端設了 penglai_head_phrases 才有）
+  if (const size_t head = HeadPhraseCount()) {
+    deduped = New<HeadTranslation>(deduped, result, head);
   }
   // 蓬萊：按鍵層語言辨識的候選排在第 english_keylid_position 個起（前文重排之後才插，前面的順序不變）
   if (!result->keylid_candidates().empty()) {
@@ -1990,40 +2054,137 @@ an<Candidate> ScriptTranslation::Peek() {
   if (candidate_source_ == kUninitialized && !PrepareCandidate()) {
     return nullptr;
   }
-  if (candidate_->preedit().empty()) {
-    candidate_->set_preedit(syllabifier_->GetPreeditString(*candidate_));
+  Decorate(candidate_, candidate_source_ != kEnglish &&
+                           candidate_source_ != kEnglishLate);
+  return candidate_;
+}
+
+void ScriptTranslation::Decorate(const an<Phrase>& candidate, bool chinese) {
+  if (candidate->preedit().empty()) {
+    candidate->set_preedit(syllabifier_->GetPreeditString(*candidate));
   }
   // 蓬萊：按鍵模型修過的詞，註解寫上修成的讀音（照打的人看得出這個詞是改過的、改成什麼）；
   // 修的那段是沒打聲調的模糊音建議時另外標起來（外掛的 Voco 重排不讓它參加）
   if (corrector_ && corrector_->Scored()) {
-    if (auto phrase = As<Phrase>(candidate_)) {
-      // 整句沒有 correction 旗標：照整句的碼在音節圖上找一次路徑，有修過的音節就算
-      bool corrected = phrase->correction();
-      if (!corrected && As<Sentence>(candidate_))
-        corrected = syllabifier_->IsCorrection(phrase->code(),
-                                               phrase->end() - phrase->start());
-      if (corrected) {
-        if (phrase->start() == start_)
-          phrase->set_untoned_correction(syllabifier_->UsesWeak(
-              phrase->code(), 0, phrase->end() - phrase->start(), true));
-        if (candidate_->comment().empty() && corrector_->ShowReading()) {
-          auto reading = translator_->Reading(phrase->code());
-          if (!reading.empty())
-            candidate_->set_comment(reading);
-        }
+    const auto& phrase = candidate;
+    // 整句沒有 correction 旗標：照整句的碼在音節圖上找一次路徑，有修過的音節就算
+    bool corrected = phrase->correction();
+    if (!corrected && As<Sentence>(candidate))
+      corrected = syllabifier_->IsCorrection(phrase->code(),
+                                             phrase->end() - phrase->start());
+    if (corrected) {
+      if (phrase->start() == start_)
+        phrase->set_untoned_correction(syllabifier_->UsesWeak(
+            phrase->code(), 0, phrase->end() - phrase->start(), true));
+      if (candidate->comment().empty() && corrector_->ShowReading()) {
+        auto reading = translator_->Reading(phrase->code());
+        if (!reading.empty())
+          candidate->set_comment(reading);
       }
     }
   }
-  if (candidate_->comment().empty()) {
-    auto spelling = syllabifier_->GetOriginalSpelling(*candidate_);
+  if (candidate->comment().empty()) {
+    auto spelling = syllabifier_->GetOriginalSpelling(*candidate);
     if (!spelling.empty() && (translator_->always_show_comments() ||
-                              spelling != candidate_->preedit())) {
-      candidate_->set_comment(/*quote_left + */ spelling /* + quote_right*/);
+                              spelling != candidate->preedit())) {
+      candidate->set_comment(/*quote_left + */ spelling /* + quote_right*/);
     }
   }
-  if (candidate_source_ != kEnglish && candidate_source_ != kEnglishLate)
-    candidate_->set_syllabifier(syllabifier_);
-  return candidate_;
+  if (chinese)
+    candidate->set_syllabifier(syllabifier_);
+}
+
+vector<an<Phrase>> ScriptTranslation::HeadPhrases(const Sentence& sentence,
+                                                  size_t count) {
+  vector<an<Phrase>> head;
+  if (count == 0 || sentence.size() < 2 || sentence.start() != start_)
+    return head;
+  // 每個長度往下最多看這麼多個詞條（學習紀錄、詞典各算各的）
+  const int kScan = 64;
+  // 前段的詞最多這麼多個音節：學過的長句常常整段是一個詞條，排在整句後面跟整句幾乎一樣，沒有用
+  const size_t kMaxSyllables = 4;
+  auto usable = [&](const an<DictEntry>& entry, size_t length) {
+    return entry && !entry->IsPredictiveMatch() &&
+           !(corrector_ && syllabifier_->IsCorrection(entry->code, length));
+  };
+  // 這個長度的詞條照平常的順序（學習紀錄、詞典）逐一交給 f，f 回 false 就停；只讀
+  auto each = [&](size_t length,
+                  const function<bool(const an<DictEntry>&, bool)>& f) {
+    bool more = true;
+    if (user_phrase_) {
+      auto found = user_phrase_->find(length);
+      if (found != user_phrase_->end()) {
+        int seen = 0;
+        found->second.ForEachRemaining([&](const an<DictEntry>& entry) {
+          if (more && seen++ < kScan)
+            more = !usable(entry, length) || f(entry, true);
+        });
+      }
+    }
+    if (more && phrase_) {
+      auto found = phrase_->find(length);
+      if (found != phrase_->end()) {
+        DictEntryIterator iter = found->second.Fork();
+        for (int i = 0; more && i < kScan && !iter.exhausted();
+             ++i, iter.Next()) {
+          auto entry = iter.Peek();
+          more = !usable(entry, length) || f(entry, false);
+        }
+      }
+    }
+  };
+  size_t length = sentence.word_lengths().front();
+  string first = sentence.components().front().text;
+  if (sentence.components().front().code.size() > kMaxSyllables) {
+    // 整句的第一個詞太長：改取整句開頭最長、kMaxSyllables 個音節以內的詞
+    set<size_t> lengths;
+    if (user_phrase_)
+      for (const auto& y : *user_phrase_)
+        lengths.insert(y.first);
+    if (phrase_)
+      for (const auto& y : *phrase_)
+        lengths.insert(y.first);
+    const string& text = sentence.text();
+    size_t shorter = 0;
+    for (auto it = lengths.rbegin(); it != lengths.rend() && !shorter; ++it) {
+      if (*it >= length)
+        continue;
+      each(*it, [&](const an<DictEntry>& entry, bool) {
+        if (entry->code.size() > kMaxSyllables ||
+            text.compare(0, entry->text.size(), entry->text) != 0)
+          return true;
+        shorter = *it;
+        first = entry->text;
+        return false;
+      });
+    }
+    if (!shorter)
+      return head;
+    length = shorter;
+  }
+  if (length == 0 || length >= end_of_input_ - start_)
+    return head;
+  bool has_first = false;
+  set<string> texts;
+  each(length, [&](const an<DictEntry>& entry, bool user) {
+    if (entry->code.size() > kMaxSyllables ||
+        !texts.insert(entry->text).second)
+      return true;
+    const bool is_first = entry->text == first;
+    // 整句開頭的那個詞一定要有位置：其他的先佔 count − 1 個
+    if (!is_first && head.size() + (has_first ? 0 : 1) >= count)
+      return true;
+    auto phrase = MakePhrase(entry, length, user);
+    Decorate(phrase, true);
+    if (is_first) {
+      head.insert(head.begin(), phrase);
+      has_first = true;
+    } else {
+      head.push_back(phrase);
+    }
+    return !has_first || head.size() < count;
+  });
+  return head;
 }
 
 static bool always_true() {
@@ -3033,6 +3194,13 @@ inline bool is_digit(char c) {
 }  // namespace
 
 // 跟整段數字鍵（translator/digit_runs）出得了數字候選的條件相同：中英混輸、判斷表、digit_runs 都要有
+size_t ScriptTranslator::HeadPhraseCount() const {
+  const string value = engine_->context()->get_property("penglai_head_phrases");
+  return value.size() == 1 && value[0] >= '1' && value[0] <= '9'
+             ? static_cast<size_t>(value[0] - '0')
+             : 0;
+}
+
 bool ScriptTranslator::DigitLeadReady() const {
   return digit_lead_tones_ && english_lexicon_ && english_judge_ &&
          digit_runs_ && english_max_sentences_ > 0;

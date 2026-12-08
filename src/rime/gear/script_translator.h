@@ -138,6 +138,8 @@ class ScriptTranslator : public Translator,
   // 開頭是聲調鍵的數字（speller/digit_lead_tones）：出得了數字候選時，開頭聲調鍵那段 raw 加標籤給 abc_segmentor 看；
   // 收成一段之後只給數字候選
   bool DigitLeadReady() const;
+  // 蓬萊：整句後面排幾個前段的詞（前端設的 property penglai_head_phrases，1–9；沒設是 0，不排）
+  size_t HeadPhraseCount() const;
   an<Translation> TranslateDigitLead(const string& input,
                                      const Segment& segment);
   // 開頭是 translator/raw_lead_keys 裡的鍵（/，ㄥ 開頭的音節只有「鞥」）、第二鍵不是聲調鍵：

@@ -149,6 +149,14 @@ struct PathEdge {
   const EdgeProperties* props;
 };
 
+// 字數（UTF-8 的字元數）
+inline size_t utf8_length(const string& text) {
+  size_t k = 0;
+  for (unsigned char c : text)
+    k += (c & 0xC0) != 0x80;
+  return k;
+}
+
 // 定義在 script_syllabifier.cc
 bool FindCodePath(const SyllableGraph& graph,
                   const Code& code,
@@ -175,6 +183,7 @@ using script_detail::FindCodePath;
 using script_detail::LiteralPhrase;
 using script_detail::PathEdge;
 using script_detail::same_suffix_graph;
+using script_detail::utf8_length;
 
 class ScriptSyllabifier : public PhraseSyllabifier {
  public:
@@ -256,7 +265,6 @@ class ScriptTranslation : public Translation {
         syllabifier_(
             New<ScriptSyllabifier>(translator, corrector, input, start)),
         corrector_(corrector),
-        enable_correction_(corrector),
         max_sentences_(max_sentences),
         sentence_cutoff_threshold_(sentence_cutoff_threshold) {
     set_exhausted(true);
@@ -287,6 +295,18 @@ class ScriptTranslation : public Translation {
                                   size_t start_pos);
   map<size_t, SentenceCacheRow> row_memo_;
   size_t row_memo_build_ = 0;
+  void SyncRowMemo() {
+    if (row_memo_build_ != syllabifier_->build_count()) {
+      row_memo_.clear();
+      row_memo_build_ = syllabifier_->build_count();
+    }
+  }
+  // 這份翻譯的整句：位置換成整段輸入的、切點照這份音節圖
+  const an<Sentence>& Adopt(const an<Sentence>& sentence) {
+    sentence->Offset(start_);
+    sentence->set_syllabifier(syllabifier_);
+    return sentence;
+  }
   // 從音節圖的 from 起跑 Poet 到結尾，第一個詞固定成 first（終點 first_end），回傳整句分數；到不了結尾時沒有值。
   // Poet 的 beam 狀態不能沿用快照：固定第一個詞之後，每個位置的狀態都跟沒固定時不同
   std::optional<double> ScoreSplit(const WordGraph& graph,
@@ -322,7 +342,6 @@ class ScriptTranslation : public Translation {
   // 候選的組字區文字、註解（修成的讀音、原本的拼法）；chinese：照音節切（英文候選不用）
   void Decorate(const an<Phrase>& candidate, bool chinese);
   bool CheckEmpty();
-  bool IsNormalSpelling() const;
   bool PrepareCandidate();
   template <class QueryResult>
   void EnrollEntries(map<int, DictEntryList>& entries_by_end_pos,
@@ -365,6 +384,23 @@ class ScriptTranslation : public Translation {
     size_t code_length;
     bool user;
   };
+  an<Phrase> MakePhrase(const Deferred& d) const {
+    return MakePhrase(d.entry, d.code_length, d.user);
+  }
+  // 學習紀錄、詞典的詞還有沒有沒出完的長度
+  bool UserLeft() const {
+    return user_phrase_ && user_phrase_iter_ != user_phrase_->rend();
+  }
+  bool SysLeft() const { return phrase_ && phrase_iter_ != phrase_->rend(); }
+  // 這個長度的下一個詞條，這個長度出完了就換下一個長度
+  void NextUser() {
+    if (!user_phrase_iter_->second.Next())
+      ++user_phrase_iter_;
+  }
+  void NextSys() {
+    if (!phrase_iter_->second.Next())
+      ++phrase_iter_;
+  }
   vector<pair<an<DictEntry>, size_t>> recent_;  // 新到舊；（詞條, 蓋住幾個鍵）
   set<const DictEntry*> recent_set_;            // 原本的位置輪到時跳過
   size_t recent_index_ = 0;
@@ -409,6 +445,12 @@ class ScriptTranslation : public Translation {
     kHeld,
   };
   CandidateSource candidate_source_ = kUninitialized;
+  // 下一個候選從哪裡來、是哪一個（PrepareCandidate 用；沒有候選時是 kUninitialized、nullptr）
+  bool Take(CandidateSource source, an<Phrase> candidate) {
+    candidate_source_ = source;
+    candidate_ = std::move(candidate);
+    return source != kUninitialized;
+  }
 
   DictEntryCollector::reverse_iterator phrase_iter_;
   UserDictEntryCollector::reverse_iterator user_phrase_iter_;
@@ -419,7 +461,6 @@ class ScriptTranslation : public Translation {
   double sentence_cutoff_threshold_ = 0.1;
 
   Corrector* corrector_;
-  bool enable_correction_;
   bool scored_correction_ = false;  // 蓬萊：按鍵模型
 };
 

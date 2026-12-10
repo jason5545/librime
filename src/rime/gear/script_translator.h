@@ -24,6 +24,7 @@ class Dictionary;
 class EnglishJudge;
 class EnglishLexicon;
 class Poet;
+class ScriptTranslation;
 struct RawInputFormat;
 struct SentenceCache;
 class UserDictionary;
@@ -48,6 +49,7 @@ class ScriptTranslator : public Translator,
                                       const Segment& seg) override;
 
   string FormatPreedit(const string& preedit);
+  vector<string> Syllables(const Code& code) const;
   string Spell(const Code& code);
   string Reading(const Code& code);
   string GetPrecedingText(size_t start) const;
@@ -143,12 +145,14 @@ class ScriptTranslator : public Translator,
   // 蓬萊（0101）：讀音候選用：音節的讀音（詞典碼的字）、打完整是哪幾個鍵
   string SyllableText(SyllableId id);
   const string& NormalSpelling(SyllableId id);
-  an<Translation> TranslateDigitLead(const string& input,
-                                     const Segment& segment);
   // 開頭是 translator/raw_lead_keys 裡的鍵（/，ㄥ 開頭的音節只有「鞥」）、第二鍵不是聲調鍵：
   // 組不成中文，只給按鍵原字（斜線指令 /loop）
   bool RawLead(const string& input) const;
-  an<Translation> TranslateRawLead(const string& input, const Segment& segment);
+  // 照字面的候選（開頭是聲調鍵的數字、raw_lead_keys）：整段就是一個候選，碼是空的
+  an<Translation> TranslateLiteral(const string& type,
+                                   const string& input,
+                                   const Segment& segment,
+                                   double weight = 0.0);
   // 英文字母的假音節（詞典裡「注音＋~」的音節，只能簡拼），拼成英文詞的碼；
   // 有字母找不到時回傳 false，code 不動（這個詞就不寫學習紀錄）
   bool EnglishCode(const string& word, Code* code);
@@ -156,6 +160,10 @@ class ScriptTranslator : public Translator,
  protected:
   // 蓬萊：詞典的變體表跟著方案選項切換（選項名稱＝變體名稱，都沒打開就用主表）
   void SelectDictionaryVariant();
+  an<ScriptTranslation> NewTranslation(const string& input,
+                                       size_t start,
+                                       size_t end_of_input);
+  UserDictionary* UserDictFor(const string& input);
   vector<string> variant_options_;  // 方案 switches 裡所有的選項名稱
   // 蓬萊：沒有學習紀錄的詞典詞（兩個字以上）刪除時改成隱藏（translator/dictionary_exclude_file）
   bool ExcludeOnDelete(const an<Phrase>& phrase) override;
@@ -214,6 +222,8 @@ class ScriptTranslator : public Translator,
   void OnCommitForTypingStyle(Context* ctx);
   void UpdateTypingStyleProperty();
   bool PrepareGlueSpellings();
+  void ForEachNormalSpelling(const string& syllable,
+                             const function<void(const string&)>& f) const;
   TypingStyleMode typing_style_mode_ = TypingStyleMode::kOff;
   vector<string> glue_syllables_;       // 罕用黏合音節（注音，跟詞典的碼一樣）
   // speller/algebra：算罕用黏合音節的正常拼法、讀音候選的完整拼法（用到才載入）
@@ -269,7 +279,6 @@ class ScriptTranslator : public Translator,
   int english_keylid_candidates_ = 8;
   int english_keylid_position_ = 6;
   int english_keylid_max_ = 4;
-  int page_size_ = 5;
   string speller_finals_;
   bool english_letters_ready_ = false;
   vector<int32_t> english_letters_;  // a–z 的假音節；-1 表示詞典裡沒有

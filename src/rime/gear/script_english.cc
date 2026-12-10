@@ -22,13 +22,6 @@ struct EnglishSpan {
   bool short_word = false; // 比 english_min_length 短、靠後面的空白才收的單字表詞（english_space_min_length）
 };
 
-size_t utf8_length(const string& text) {
-  size_t k = 0;
-  for (unsigned char c : text)
-    k += (c & 0xC0) != 0x80;
-  return k;
-}
-
 // 判斷用的中文讀法：原本的第一候選或前幾個整句
 struct Reading {
   string text;
@@ -233,6 +226,10 @@ void ScriptTranslation::MakeEnglishCandidates(Dictionary* dict,
       static_cast<size_t>((std::max)(1, translator_->english_min_length()));
   const size_t space_min_length = static_cast<size_t>(
       (std::max)(1, translator_->english_space_min_length()));
+  // english_space 打開、pos 是空白（英文段後面緊接的空白算進那一段）
+  auto space_at = [&](size_t pos) {
+    return translator_->english_space() && pos < n && input_[pos] == ' ';
+  };
   // 1. 連續的小寫字母裡，單字表對得上的每一段；有判斷表又開了 english_letter_runs 時，
   //    整串字母（頭尾各少 0–english_letter_trim 個）也算一段，通不通交給判斷
   vector<EnglishSpan> spans;
@@ -246,8 +243,7 @@ void ScriptTranslation::MakeEnglishCandidates(Dictionary* dict,
       ++run_end;
     // 後面緊接空白時，整串字母剛好是一個單字表詞的可以短到 english_space_min_length（AI 空白）；
     // 長串裡的一小段不算（auto 空白的 to、xbox 空白的 box 會把對的長詞拆開）
-    const bool space_after = translator_->english_space() && run_end < n &&
-                             input_[run_end] == ' ';
+    const bool space_after = space_at(run_end);
     const size_t first_min =
         space_after ? (std::min)(min_length, space_min_length) : min_length;
     for (size_t a = i; a < run_end; ++a) {
@@ -279,7 +275,7 @@ void ScriptTranslation::MakeEnglishCandidates(Dictionary* dict,
       }
     }
     // 字母串後面緊接空白：結尾在這裡的英文段把空白也算進去（只剩一個空白的那段本來就組不成）
-    if (translator_->english_space() && run_end < n && input_[run_end] == ' ') {
+    if (space_after) {
       for (auto& s : spans) {
         if (s.end == run_end)
           s.end = run_end + 1;
@@ -477,13 +473,17 @@ void ScriptTranslation::MakeEnglishCandidates(Dictionary* dict,
   bool whole_common_word = false;
   constexpr double kDigitWordMinWeight = -14.0;
   vector<Reading> readings;
-  // 這幾段英文，原本的第一候選都已經有（不分大小寫）
+  // 這個讀法已經有這幾段英文（不分大小寫）
+  auto has_all = [&](const Reading& reading,
+                     const vector<EnglishSpan>& config) {
+    return std::all_of(config.begin(), config.end(), [&](const EnglishSpan& s) {
+      return reading.lower.find(input_.substr(s.start, s.length())) !=
+             string::npos;
+    });
+  };
+  // 這幾段英文，原本的第一候選都已經有
   auto all_in_first = [&](const vector<EnglishSpan>& config) {
-    return !readings.empty() &&
-           std::all_of(config.begin(), config.end(), [&](const EnglishSpan& s) {
-             return readings[0].lower.find(input_.substr(
-                        s.start, s.length())) != string::npos;
-           });
+    return !readings.empty() && has_all(readings[0], config);
   };
   if (judge) {
     CheckEmpty();  // 建構時是 exhausted，Evaluate 最後才更新；這時 english_ 還是空的
@@ -563,11 +563,7 @@ void ScriptTranslation::MakeEnglishCandidates(Dictionary* dict,
       // 最通順的中文讀法：第一個（原本的第一候選）一定算，其他的已經有這幾個英文詞就不算
       const Reading* best = nullptr;
       for (size_t k = 0; k < readings.size(); ++k) {
-        bool same = k > 0;
-        for (const auto& s : *m.config) {
-          same = same && readings[k].lower.find(input_.substr(
-                             s.start, s.length())) != string::npos;
-        }
+        const bool same = k > 0 && has_all(readings[k], *m.config);
         if (!same && (!best || readings[k].score > best->score))
           best = &readings[k];
       }
@@ -669,9 +665,7 @@ void ScriptTranslation::MakeEnglishCandidates(Dictionary* dict,
     if (left <= 0 || keylid_.size() >= max_keylid)
       break;
     // 1. 的英文段把後面緊接的空白算進去了（english_space），比對時也照算
-    const bool spaced = translator_->english_space() && span.end < n &&
-                        input_[span.end] == ' ';
-    if (known.count({span.start, span.end + (spaced ? 1 : 0)}))
+    if (known.count({span.start, span.end + (space_at(span.end) ? 1 : 0)}))
       continue;
     --left;
     auto path = lattice->Path(span);
@@ -689,9 +683,8 @@ void ScriptTranslation::MakeEnglishCandidates(Dictionary* dict,
             {seg.first, seg.second, translator_->english_min_zipf(), false});
       // 英文段後面緊接空白（english_space）：跟 1. 一樣把空白算進這段，不然那個空白單獨成一段中文、
       // 整句組不出來（modifier key：modifier 後面的空白）
-      auto& s = config.back();
-      if (translator_->english_space() && s.end < n && input_[s.end] == ' ')
-        s.end = s.end + 1;
+      if (space_at(config.back().end))
+        ++config.back().end;
     }
     if (all_in_first(config))
       continue;

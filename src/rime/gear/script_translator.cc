@@ -9,36 +9,19 @@
 #include <algorithm>
 #include <cmath>
 #include <boost/algorithm/string/join.hpp>
-#include <boost/range/adaptor/reversed.hpp>
-#include <rime/common.h>
 #include <rime/composition.h>
-#include <rime/candidate.h>
 #include <rime/config.h>
 #include <rime/context.h>
 #include <rime/engine.h>
 #include <rime/language.h>
-#include <fstream>
 #include <rime/deployer.h>
 #include <rime/schema.h>
 #include <rime/service.h>
 #include <rime/switches.h>
-#include <rime/translation.h>
-#include <limits>
-#include <mutex>
 #include <sstream>
-#include <optional>
 #include <rime/menu.h>
-#include <rime/algo/syllabifier.h>
-#include <rime/dict/corrector.h>
-#include <rime/dict/dictionary.h>
 #include <rime/dict/prism.h>
-#include <rime/dict/table.h>
-#include <rime/dict/user_dictionary.h>
-#include <rime/gear/english_lexicon.h>
-#include <rime/gear/poet.h>
-#include <rime/gear/script_translator.h>
 #include <rime/gear/script_translator_internal.h>
-#include <rime/gear/translator_commons.h>
 
 // static const char* quote_left = "\xef\xbc\x88";
 // static const char* quote_right = "\xef\xbc\x89";
@@ -331,18 +314,11 @@ bool ScriptTranslator::PrepareGlueSpellings() {
   Prism& prism = *dict_->prism();
   // 每個音節照 speller/algebra 推一次，正常拼法（不是容錯）那個就是部署時方案檔的 4C 規則改的拼法
   for (const auto& syllable : glue_syllables_) {
-    Script script;
-    script.AddSyllable(syllable);
-    if (speller_projection_)
-      speller_projection_->Apply(&script);
-    for (const auto& spelling : script) {
-      for (const auto& s : spelling.second) {
-        int id = -1;
-        if (s.str == syllable && s.properties.type == kNormalSpelling &&
-            !s.properties.is_correction && prism.GetValue(spelling.first, &id))
-          glue_spelling_ids_.insert(id);
-      }
-    }
+    ForEachNormalSpelling(syllable, [&](const string& spelling) {
+      int id = -1;
+      if (prism.GetValue(spelling, &id))
+        glue_spelling_ids_.insert(id);
+    });
   }
   LOG(INFO) << "glue_syllables: " << glue_syllables_.size() << " syllables, "
             << glue_spelling_ids_.size() << " spellings.";
@@ -383,6 +359,10 @@ an<Translation> ScriptTranslator::Query(const string& input,
                                         const Segment& segment) {
   // 蓬萊：忘掉上一筆的指令碼可能不是合法的拼法（77 是兩個輕聲鍵，不會標成 abc），所以先檢查
   an<Translation> forget;
+  // 有忘掉上一筆的候選時排在最前面
+  auto after_forget = [&](const an<Translation>& t) {
+    return forget ? forget + t : t;
+  };
   if (!forget_last_code_.empty() && input == forget_last_code_ &&
       segment.start == 0 &&
       segment.end == engine_->context()->input().length()) {
@@ -400,17 +380,18 @@ an<Translation> ScriptTranslator::Query(const string& input,
   if (segment.start == 0 && DigitLeadReady()) {
     if (segment.HasTag("raw")) {
       // 開頭的聲調鍵單獨成一段：告訴 abc_segmentor 接著打數字鍵時可以收成一段（上游 reverse_lookup 也這樣改 prompt）
-      bool tones = !input.empty();
-      for (char c : input) {
-        tones = tones && c >= '0' && c <= '9' &&
-                speller_finals_.find(c) != string::npos;
-      }
-      if (tones)
+      if (!input.empty() &&
+          std::all_of(input.begin(), input.end(), [this](char c) {
+            return c >= '0' && c <= '9' &&
+                   speller_finals_.find(c) != string::npos;
+          }))
         const_cast<Segment&>(segment).tags.insert(kDigitLeadTag);
     } else if (segment.HasTag(kDigitLeadTag)) {
-      // abc_segmentor 收成一段的（只標 digit_lead，其他翻譯器不查）
-      auto digits = TranslateDigitLead(input, segment);
-      return forget ? forget + digits : digits;
+      // abc_segmentor 收成一段的（只標 digit_lead，其他翻譯器不查）。
+      // 開頭的聲調鍵打不出中文、後面又都是不帶聲調的數字鍵，只給數字（跟 digit_runs 的整段數字同一種候選，
+      // 選了不寫學習紀錄）。至少兩位，不看 digit_min_length：那是防兩鍵的中文詞（等等、安裝），開頭是聲調鍵就不會是
+      return after_forget(TranslateLiteral(
+          "digits", input, segment, -9.0 * std::log(10.0) + english_weight_));
     }
   }
   if (!dict_ || !dict_->loaded())
@@ -418,25 +399,17 @@ an<Translation> ScriptTranslator::Query(const string& input,
   if (!segment.HasAnyTagIn(tags_))
     return forget;
   // 蓬萊：開頭是 raw_lead_keys 的鍵（/）：組不成中文，只給按鍵原字
-  if (segment.start == 0 && RawLead(input)) {
-    auto raw = TranslateRawLead(input, segment);
-    return forget ? forget + raw : raw;
-  }
+  if (segment.start == 0 && RawLead(input))
+    return after_forget(TranslateLiteral("raw_lead", input, segment));
 
   FinishSession();
   RefreshBlacklist();
   SelectDictionaryVariant();
 
-  bool enable_user_dict =
-      user_dict_ && user_dict_->loaded() && !IsUserDictDisabledFor(input);
-
   size_t end_of_input = engine_->context()->input().length();
   // the translator should survive translations it creates
-  auto result = New<ScriptTranslation>(
-      this, corrector_.get(), poet_.get(), input, segment.start, end_of_input,
-      max_sentences_, sentence_cutoff_threshold_);
-  if (!result || !result->Evaluate(
-                     dict_.get(), enable_user_dict ? user_dict_.get() : NULL)) {
+  auto result = NewTranslation(input, segment.start, end_of_input);
+  if (!result || !result->Evaluate(dict_.get(), UserDictFor(input))) {
     return forget;
   }
   an<Translation> deduped = New<DistinctTranslation>(result);
@@ -456,9 +429,22 @@ an<Translation> ScriptTranslator::Query(const string& input,
         static_cast<size_t>(engine_->schema()->page_size()),
         static_cast<size_t>((std::max)(0, english_keylid_max_)));
   }
-  if (forget)
-    return forget + deduped;
-  return deduped;
+  return after_forget(deduped);
+}
+
+an<ScriptTranslation> ScriptTranslator::NewTranslation(const string& input,
+                                                       size_t start,
+                                                       size_t end_of_input) {
+  return New<ScriptTranslation>(this, corrector_.get(), poet_.get(), input,
+                                start, end_of_input, max_sentences_,
+                                sentence_cutoff_threshold_);
+}
+
+// 這段輸入查不查學習紀錄（沒有、沒載入、這段不查時是 nullptr）
+UserDictionary* ScriptTranslator::UserDictFor(const string& input) {
+  return user_dict_ && user_dict_->loaded() && !IsUserDictDisabledFor(input)
+             ? user_dict_.get()
+             : nullptr;
 }
 
 Context* ScriptTranslator::input_context() const {
@@ -564,20 +550,28 @@ string ScriptTranslator::FormatPreedit(const string& preedit) {
   return result;
 }
 
-string ScriptTranslator::Spell(const Code& code) {
-  string result;
+// 詞典碼的音節（查不到是空的）
+vector<string> ScriptTranslator::Syllables(const Code& code) const {
   vector<string> syllables;
-  if (!dict_ || !dict_->Decode(code, &syllables) || syllables.empty())
-    return result;
-  result = boost::algorithm::join(syllables, string(1, delimiters_.at(0)));
+  if (!dict_ || !dict_->Decode(code, &syllables))
+    syllables.clear();
+  return syllables;
+}
+
+string ScriptTranslator::Spell(const Code& code) {
+  vector<string> syllables = Syllables(code);
+  if (syllables.empty())
+    return string();
+  string result =
+      boost::algorithm::join(syllables, string(1, delimiters_.at(0)));
   comment_formatter_.Apply(&result);
   return result;
 }
 
 // 蓬萊：詞典碼的讀音（音節之間空一格，不套 comment_format）。英文的假音節（ㄋ~）不寫：整句裡夾著英文時只寫中文那幾個
 string ScriptTranslator::Reading(const Code& code) {
-  vector<string> syllables;
-  if (!dict_ || !dict_->Decode(code, &syllables) || syllables.empty())
+  vector<string> syllables = Syllables(code);
+  if (syllables.empty())
     return string();
   syllables.erase(std::remove_if(syllables.begin(), syllables.end(),
                                  [](const string& s) {
@@ -643,10 +637,8 @@ bool ScriptTranslator::ExcludeOnDelete(const an<Phrase>& phrase) {
   const DictEntry& entry = phrase->entry();
   if (entry.commit_count > 0)
     return false;
-  int length = 0;
-  for (unsigned char c : entry.text)
-    length += (c & 0xC0) != 0x80;
-  if (length < dictionary_exclude_min_length())
+  if (static_cast<int>(utf8_length(entry.text)) <
+      dictionary_exclude_min_length())
     return false;
   if (!excluded->Add(entry.text))
     return false;
@@ -702,15 +694,11 @@ void ScriptTranslator::OnSelectExtend(Context* ctx) {
   if (phrase->start() != seg.start || phrase->end() >= input.length())
     return;
   const string rest = input.substr(phrase->start());
-  bool enable_user_dict =
-      user_dict_ && user_dict_->loaded() && !IsUserDictDisabledFor(rest);
-  auto translation = New<ScriptTranslation>(
-      this, corrector_.get(), poet_.get(), rest, phrase->start(),
-      input.length(), max_sentences_, sentence_cutoff_threshold_);
+  auto translation = NewTranslation(rest, phrase->start(), input.length());
   bool evaluated = false;
   auto extended = translation->ExtendSelected(
-      dict_.get(), enable_user_dict ? user_dict_.get() : nullptr, phrase,
-      GetPrecedingText(seg.start), &evaluated);
+      dict_.get(), UserDictFor(rest), phrase, GetPrecedingText(seg.start),
+      &evaluated);
   if (!evaluated)
     return;
   ++extend_evaluated_;
@@ -858,12 +846,10 @@ size_t ScriptTranslator::HeadPhraseCount() const {
 
 // 蓬萊（0101）：讀音候選（ScriptSyllabifier::Readings、Navigator::PublishReadings）用的兩個查法
 string ScriptTranslator::SyllableText(SyllableId id) {
-  vector<string> syllables;
   Code code;
   code.push_back(id);
-  if (!dict_ || !dict_->Decode(code, &syllables) || syllables.empty())
-    return string();
-  return syllables.front();
+  vector<string> syllables = Syllables(code);
+  return syllables.empty() ? string() : syllables.front();
 }
 
 // 這個音節打完整（聲母、韻母、聲調都打）是哪幾個鍵：照 speller/algebra 把音節推一次，取正常拼法
@@ -883,34 +869,33 @@ const string& ScriptTranslator::NormalSpelling(SyllableId id) {
       return result;
     speller_projection_ = projection;
   }
+  ForEachNormalSpelling(syllable, [&](const string& spelling) {
+    if (result.empty() || spelling.length() < result.length())
+      result = spelling;
+  });
+  return result;
+}
+
+// 音節照 speller/algebra（沒載入時不推）推出來的拼法裡，正常拼法（不是簡拼、容錯）的每一個
+void ScriptTranslator::ForEachNormalSpelling(
+    const string& syllable,
+    const function<void(const string&)>& f) const {
   Script script;
   script.AddSyllable(syllable);
-  speller_projection_->Apply(&script);
+  if (speller_projection_)
+    speller_projection_->Apply(&script);
   for (const auto& spelling : script) {
     for (const auto& s : spelling.second) {
       if (s.str == syllable && s.properties.type == kNormalSpelling &&
-          !s.properties.is_correction &&
-          (result.empty() || spelling.first.length() < result.length()))
-        result = spelling.first;
+          !s.properties.is_correction)
+        f(spelling.first);
     }
   }
-  return result;
 }
 
 bool ScriptTranslator::DigitLeadReady() const {
   return digit_lead_tones_ && english_lexicon_ && english_judge_ &&
          digit_runs_ && english_max_sentences_ > 0;
-}
-
-// 開頭的聲調鍵打不出中文、後面又都是不帶聲調的數字鍵，只給數字（跟 digit_runs 的整段數字同一種候選，
-// 選了不寫學習紀錄）。至少兩位，不看 digit_min_length：那是防兩鍵的中文詞（等等、安裝），開頭是聲調鍵就不會是
-an<Translation> ScriptTranslator::TranslateDigitLead(const string& input,
-                                                     const Segment& segment) {
-  auto entry = New<DictEntry>();
-  entry->text = input;  // 數字沒有假音節：碼是空的
-  entry->weight = -9.0 * std::log(10.0) + english_weight_;
-  return New<UniqueTranslation>(
-      LiteralPhrase(language(), "digits", segment.start, segment.end, entry));
 }
 
 bool ScriptTranslator::RawLead(const string& input) const {
@@ -920,13 +905,16 @@ bool ScriptTranslator::RawLead(const string& input) const {
           speller_finals_.find(input[1]) == string::npos);
 }
 
-// 跟整段數字同一種做法：碼是空的，選了不寫學習紀錄；組字區顯示按鍵原字
-an<Translation> ScriptTranslator::TranslateRawLead(const string& input,
-                                                   const Segment& segment) {
+// 跟整段數字同一種做法：碼是空的（數字、按鍵原字沒有假音節），選了不寫學習紀錄；組字區顯示按鍵原字
+an<Translation> ScriptTranslator::TranslateLiteral(const string& type,
+                                                   const string& input,
+                                                   const Segment& segment,
+                                                   double weight) {
   auto entry = New<DictEntry>();
   entry->text = input;
+  entry->weight = weight;
   return New<UniqueTranslation>(
-      LiteralPhrase(language(), "raw_lead", segment.start, segment.end, entry));
+      LiteralPhrase(language(), type, segment.start, segment.end, entry));
 }
 
 }  // namespace rime

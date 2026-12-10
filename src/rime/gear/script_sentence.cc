@@ -128,21 +128,24 @@ int same_entries_upto(const map<int, SentenceCache::Row>& a,
     if (end_pos < first_diff)
       first_diff = end_pos;
   };
+  // 只有一邊有這個起點：它最近的終點起就不同；起點已經不在範圍內時回傳 false
+  auto one_side = [&](auto& it) {
+    if (it->first >= first_diff)
+      return false;
+    if (!it->second.entries->empty())
+      diff_at(it->second.entries->begin()->first);
+    ++it;
+    return true;
+  };
   auto i = a.begin();
   auto j = b.begin();
   while (i != a.end() || j != b.end()) {
     if (j == b.end() || (i != a.end() && i->first < j->first)) {
-      if (i->first >= first_diff)
+      if (!one_side(i))
         break;
-      if (!i->second.entries->empty())
-        diff_at(i->second.entries->begin()->first);
-      ++i;
     } else if (i == a.end() || j->first < i->first) {
-      if (j->first >= first_diff)
+      if (!one_side(j))
         break;
-      if (!j->second.entries->empty())
-        diff_at(j->second.entries->begin()->first);
-      ++j;
     } else {
       if (i->first >= first_diff)
         break;
@@ -183,10 +186,7 @@ int same_entries_upto(const map<int, SentenceCache::Row>& a,
 const SentenceCacheRow& ScriptTranslation::MainRow(Dictionary* dict,
                                                    UserDictionary* user_dict,
                                                    size_t start_pos) {
-  if (row_memo_build_ != syllabifier_->build_count()) {
-    row_memo_.clear();
-    row_memo_build_ = syllabifier_->build_count();
-  }
+  SyncRowMemo();
   auto found = row_memo_.find(start_pos);
   if (found != row_memo_.end())
     return found->second;
@@ -240,10 +240,7 @@ WordGraph ScriptTranslation::LookupWordGraph(
       if (rows)
         (*rows)[x.first] = *reusable;
       // 蓬萊：沿用的列對這張圖也成立（水位沒碰到不同處），英文段的最後一段也拿得到
-      if (row_memo_build_ != syllabifier_->build_count()) {
-        row_memo_.clear();
-        row_memo_build_ = syllabifier_->build_count();
-      }
+      SyncRowMemo();
       row_memo_.emplace(x.first, *reusable);
       continue;
     }
@@ -353,10 +350,8 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
     snapshot.poet_count = max_sentences_;
     snapshot.poet_total = total_length;
   }
-  for (auto& sentence : sentences) {
-    sentence->Offset(start_);
-    sentence->set_syllabifier(syllabifier_);
-  }
+  for (auto& sentence : sentences)
+    Adopt(sentence);
   return sentences;
 }
 
@@ -366,11 +361,8 @@ an<Sentence> ScriptTranslation::MakeSentence(Dictionary* dict,
   WordGraph graph = PrepareForMakingSentence(dict, user_dict);
   if (auto sentence =
           poet_->MakeSentence(graph, syllable_graph.interpreted_length,
-                              translator_->GetPrecedingText(start_))) {
-    sentence->Offset(start_);
-    sentence->set_syllabifier(syllabifier_);
-    return sentence;
-  }
+                              translator_->GetPrecedingText(start_)))
+    return Adopt(sentence);
   return nullptr;
 }
 
@@ -426,6 +418,24 @@ static size_t TonedSyllableEnd(const string& input, size_t pos) {
   return q + 1;
 }
 
+// 音節圖上 from 到 to 的邊（沒有這條邊是 nullptr）
+static const SpellingMap* FindEdge(const SyllableGraph& graph,
+                                   size_t from,
+                                   size_t to) {
+  auto row = graph.edges.find(from);
+  if (row == graph.edges.end())
+    return nullptr;
+  auto edge = row->second.find(to);
+  return edge == row->second.end() ? nullptr : &edge->second;
+}
+
+// 這條邊上的 id 是照打的完整音節（正常拼法，不是修正邊）
+static bool TypedSyllable(const SpellingMap& edge, SyllableId id) {
+  auto spelling = edge.find(id);
+  return spelling != edge.end() && !spelling->second.is_correction &&
+         spelling->second.type == kNormalSpelling;
+}
+
 // 蓬萊 0078：詞沒收「吃到 toned_end」的讀音時看最後一個字：從 p（from ≤ p < end，單字是 from）到 toned_end 照打是
 // 一個完整音節（不是修正邊），最後一個字的單字讀音收了它，而且跟 base（吃到 end 的詞條）最後一個音節第一個注音相同
 // （同一個字的另一個讀音，不是剛好接得上的別的音節），就回傳最後一個音節換成這個讀音的詞條；找不到回傳空的。
@@ -466,11 +476,8 @@ static an<DictEntry> CharReadingEntry(Dictionary* dict,
   for (size_t p = end; p-- > from;) {
     if (single != (p == from))
       continue;
-    auto row = graph.edges.find(p);
-    if (row == graph.edges.end())
-      continue;
-    auto full = row->second.find(toned_end);
-    if (full == row->second.end())
+    const SpellingMap* full = FindEdge(graph, p, toned_end);
+    if (!full)
       continue;
     auto found = dict->Lookup(graph, p);
     if (!found)
@@ -481,15 +488,11 @@ static an<DictEntry> CharReadingEntry(Dictionary* dict,
     for (auto& it = chars->second; !it.exhausted();) {
       auto e = it.Peek();
       if (e && e->text == last_char && e->code.size() == 1 &&
-          !e->IsPredictiveMatch() && first_symbol(e->code[0]) == initial) {
-        auto spelling = full->second.find(e->code[0]);
-        if (spelling != full->second.end() &&
-            !spelling->second.is_correction &&
-            spelling->second.type == kNormalSpelling) {
-          auto entry = New<DictEntry>(base);
-          entry->code.back() = e->code[0];
-          return entry;
-        }
+          !e->IsPredictiveMatch() && first_symbol(e->code[0]) == initial &&
+          TypedSyllable(*full, e->code[0])) {
+        auto entry = New<DictEntry>(base);
+        entry->code.back() = e->code[0];
+        return entry;
       }
       if (!it.Next())
         break;
@@ -584,16 +587,8 @@ an<Phrase> ScriptTranslation::ExtendSelected(Dictionary* dict,
     // 修成 ㄚ˙）不算，照舊比分數
     auto typed_as_syllable = [&](SyllableId id) {
       for (size_t p = from; p < end; ++p) {
-        auto row = graph.edges.find(p);
-        if (row == graph.edges.end())
-          continue;
-        auto full = row->second.find(toned_end);
-        if (full == row->second.end())
-          continue;
-        auto spelling = full->second.find(id);
-        if (spelling != full->second.end() &&
-            !spelling->second.is_correction &&
-            spelling->second.type == kNormalSpelling)
+        const SpellingMap* full = FindEdge(graph, p, toned_end);
+        if (full && TypedSyllable(*full, id))
           return true;
       }
       return false;
@@ -616,11 +611,8 @@ an<Phrase> ScriptTranslation::ExtendSelected(Dictionary* dict,
       const size_t total = graph.interpreted_length;
       an<Sentence> top = BestSentence(words, total, preceding_text);
       bool cut = false;
-      if (top) {
-        top->Offset(start_);
-        top->set_syllabifier(syllabifier_);
-        cut = syllabifier_->Syllabify(top.get()).HasVertex(start_ + end);
-      }
+      if (top)
+        cut = syllabifier_->Syllabify(Adopt(top).get()).HasVertex(start_ + end);
       if (!cut) {
         *evaluated = true;
         auto score = ScoreSplit(words, from, forced.first, toned_end, context);

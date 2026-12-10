@@ -36,7 +36,7 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
 
   // 蓬萊：學習紀錄裡沒打聲調的模糊音建議排到同長度照打的學習紀錄後面：學過的建議（佛振）還是比詞典詞前面，
   // 但不搶照打的學習紀錄（只打首注音的 ㄓ ㄨㄣ ㄉㄜ˙ 是「中文的」，不是學過的「中的」）
-  if (user_phrase_ && corrector_ && corrector_->Scored() &&
+  if (user_phrase_ && scored_correction_ &&
       !syllable_graph.weak_untoned.empty()) {
     for (auto& x : *user_phrase_) {
       const size_t len = x.first;
@@ -67,18 +67,16 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
 
   // 蓬萊：按鍵模型。整段剛好的詞排第一個是容錯來的，但同樣長度裡還有照打的詞：照打的算可靠（不先出整句），
   // 第一個候選出照打的，容錯的往後挪（Google 的「容錯要贏過照打的」，這裡照打是詞典詞時容錯不搶第一）
-  if (corrector_ && corrector_->Scored() &&
+  if (scored_correction_ &&
       (sys_top_correction || user_top_correction)) {
-    bool sys_exact = phrase_ && phrase_iter_ != phrase_->rend() &&
-                     phrase_iter_->first == consumed &&
+    bool sys_exact = SysLeft() && phrase_iter_->first == consumed &&
                      phrase_iter_->second.AnyRemainingCode(
                          [&](const Code& code, bool predictive) {
                            return !predictive &&
                                   !syllabifier_->IsCorrection(code, consumed);
                          });
     bool user_exact = false;
-    if (user_phrase_ && user_phrase_iter_ != user_phrase_->rend() &&
-        user_phrase_iter_->first == consumed) {
+    if (UserLeft() && user_phrase_iter_->first == consumed) {
       user_phrase_iter_->second.ForEachRemaining([&](const an<DictEntry>& e) {
         if (!user_exact && e->IsExactMatch() &&
             !syllabifier_->IsCorrection(e->code, consumed))
@@ -107,7 +105,7 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   if (has_at_least_two_syllables && !has_reliable_phrase &&
       !has_reliable_user_phrase) {
     make_sentences();
-    if (corrector_ && corrector_->Scored() && !sentences_.empty())
+    if (scored_correction_ && !sentences_.empty())
       PlaceCorrectionHead(consumed);
   }
   if (translator_->english_lexicon())
@@ -160,27 +158,21 @@ bool ScriptTranslation::Next() {
         if (!held_.empty())
           held_.pop_front();
         break;
-      case kUserPhrase: {
-        UserDictEntryIterator& uter(user_phrase_iter_->second);
+      case kUserPhrase:
         // 蓬萊：第一個候選本來就是最近打過的詞（前面沒有整句、整段剛好的詞），之後不再拉一次
         if (candidate_ && recent_set_.erase(&candidate_->entry())) {
-          for (auto it = recent_.begin(); it != recent_.end(); ++it) {
-            if (it->first.get() == &candidate_->entry()) {
-              recent_.erase(it);
-              break;
-            }
-          }
+          auto it = std::find_if(
+              recent_.begin(), recent_.end(), [&](const auto& r) {
+                return r.first.get() == &candidate_->entry();
+              });
+          if (it != recent_.end())
+            recent_.erase(it);
         }
-        if (!uter.Next()) {
-          ++user_phrase_iter_;
-        }
-      } break;
-      case kSysPhrase: {
-        DictEntryIterator& iter(phrase_iter_->second);
-        if (!iter.Next()) {
-          ++phrase_iter_;
-        }
-      } break;
+        NextUser();
+        break;
+      case kSysPhrase:
+        NextSys();
+        break;
     }
     // 蓬萊：出了一個蓋不住整段、三個音節以上的詞，那個長度的名額少一個（同一個詞不同讀音只算一次：
     // 「是一種」的 一 有好幾個聲調，後面的 DistinctTranslation 只留第一個）
@@ -193,14 +185,14 @@ bool ScriptTranslation::Next() {
     candidate_source_ = kUninitialized;
     // 蓬萊：按鍵模型不限容錯候選的個數（這段會在 candidate_index_ 加一之前先備下一個候選，
     // 照位置判斷的規則（長詞名額、收著的容錯詞）會差一格）
-    if (enable_correction_ && !scored_correction_) {
+    if (corrector_ && !scored_correction_) {
       // populate next candidate and skip it if it's a correction beyond max
       // numbers.
       if (!PrepareCandidate()) {
         break;
       }
     }
-  } while (enable_correction_ && !scored_correction_ &&
+  } while (corrector_ && !scored_correction_ &&
            syllabifier_->IsCorrection(candidate_->code(),
                                       candidate_->end() - start_) &&
            // limit the number of correction candidates
@@ -230,19 +222,18 @@ void ScriptTranslation::Decorate(const an<Phrase>& candidate, bool chinese) {
   }
   // 蓬萊：按鍵模型修過的詞，註解寫上修成的讀音（照打的人看得出這個詞是改過的、改成什麼）；
   // 修的那段是沒打聲調的模糊音建議時另外標起來（外掛的 Voco 重排不讓它參加）
-  if (corrector_ && corrector_->Scored()) {
-    const auto& phrase = candidate;
+  if (scored_correction_) {
     // 整句沒有 correction 旗標：照整句的碼在音節圖上找一次路徑，有修過的音節就算
-    bool corrected = phrase->correction();
+    bool corrected = candidate->correction();
     if (!corrected && As<Sentence>(candidate))
-      corrected = syllabifier_->IsCorrection(phrase->code(),
-                                             phrase->end() - phrase->start());
+      corrected = syllabifier_->IsCorrection(
+          candidate->code(), candidate->end() - candidate->start());
     if (corrected) {
-      if (phrase->start() == start_)
-        phrase->set_untoned_correction(syllabifier_->UsesWeak(
-            phrase->code(), 0, phrase->end() - phrase->start(), true));
+      if (candidate->start() == start_)
+        candidate->set_untoned_correction(syllabifier_->UsesWeak(
+            candidate->code(), 0, candidate->end() - candidate->start(), true));
       if (candidate->comment().empty() && corrector_->ShowReading()) {
-        auto reading = translator_->Reading(phrase->code());
+        auto reading = translator_->Reading(candidate->code());
         if (!reading.empty())
           candidate->set_comment(reading);
       }
@@ -367,48 +358,30 @@ inline static bool prefer_user_phrase(
 
 bool ScriptTranslation::PrepareCandidate() {
 iter_incremented:
-  if (exhausted()) {
-    candidate_source_ = kUninitialized;
-    candidate_ = nullptr;
-    return false;
-  }
+  if (exhausted())
+    return Take(kUninitialized, nullptr);
   // 蓬萊：英文句排在第 english_position 個（前面有 english_position − 1 個中文候選）；
   // 判斷說英文句比較通順時第一句排第一；後面沒有別的候選時直接出
   if (!english_.empty() &&
       ((english_first_ && candidate_index_ == 0) ||
        static_cast<int>(chinese_index_) + 1 >=
            translator_->english_position() ||
-       (sentences_.empty() && PhrasesExhausted()))) {
-    candidate_source_ = kEnglish;
-    candidate_ = english_.front();
-    return true;
-  }
+       (sentences_.empty() && PhrasesExhausted())))
+    return Take(kEnglish, english_.front());
   if (!english_late_.empty() &&
       (static_cast<int>(chinese_index_) + 1 >=
            translator_->english_letter_position() ||
-       (sentences_.empty() && PhrasesExhausted()))) {
-    candidate_source_ = kEnglishLate;
-    candidate_ = english_late_.front();
-    return true;
-  }
+       (sentences_.empty() && PhrasesExhausted())))
+    return Take(kEnglishLate, english_late_.front());
   // 蓬萊：收著的容錯詞接在第一個候選後面
-  if (!held_.empty() && candidate_index_ >= held_at_) {
-    const auto& d = held_.front();
-    candidate_source_ = kHeld;
-    candidate_ = MakePhrase(d.entry, d.code_length, d.user);
-    return true;
-  }
-  if (!sentences_.empty() && candidate_index_ >= sentence_from_) {
-    candidate_source_ = kSentence;
-    candidate_ = sentences_[0];
-    return true;
-  }
+  if (!held_.empty() && candidate_index_ >= held_at_)
+    return Take(kHeld, MakePhrase(held_.front()));
+  if (!sentences_.empty() && candidate_index_ >= sentence_from_)
+    return Take(kSentence, sentences_[0]);
   // 蓬萊：學習紀錄裡最近打過的詞接在整句、整段剛好的詞後面
   if (recent_index_ < recent_.size() && HeadDone()) {
     const auto& r = recent_[recent_index_];
-    candidate_source_ = kRecent;
-    candidate_ = MakePhrase(r.first, r.second, true);
-    return true;
+    return Take(kRecent, MakePhrase(r.first, r.second, true));
   }
   const size_t full_code_length = end_of_input_ - start_;
   const int quota = translator_->long_phrase_quota();
@@ -440,8 +413,8 @@ iter_incremented:
   // 蓬萊：沒打聲調的模糊音建議（照打合法時修過的詞）排在學習紀錄最前面時，先收著最後出。不收的話，下面
   // 「用戶詞爲糾錯結果就免去優先權」會讓後面照打的學習紀錄（只打首注音的 ㄗ ㄨ 做完、在我）讓給詞典詞，
   // 沒顯示的建議改了照打的順序。有打聲調的照舊（學過的修正詞照原本的規則排）
-  while (corrector_ && corrector_->Scored() && !syllabifier_->syllable_graph().weak_untoned.empty() &&
-         user_phrase_ && user_phrase_iter_ != user_phrase_->rend()) {
+  while (scored_correction_ &&
+         !syllabifier_->syllable_graph().weak_untoned.empty() && UserLeft()) {
     UserDictEntryIterator& uter = user_phrase_iter_->second;
     if (uter.exhausted()) {
       ++user_phrase_iter_;
@@ -454,17 +427,11 @@ iter_incremented:
         LearnedSuggestion(*entry))
       break;
     deferred_.push_back({entry, len, true});
-    if (!uter.Next())
-      ++user_phrase_iter_;
+    NextUser();
   }
-  size_t user_phrase_code_length = 0;
-  if (user_phrase_ && user_phrase_iter_ != user_phrase_->rend()) {
-    user_phrase_code_length = user_phrase_iter_->first;
-  }
-  size_t phrase_code_length = 0;
-  if (phrase_ && phrase_iter_ != phrase_->rend()) {
-    phrase_code_length = phrase_iter_->first;
-  }
+  const size_t user_phrase_code_length =
+      UserLeft() ? user_phrase_iter_->first : 0;
+  const size_t phrase_code_length = SysLeft() ? phrase_iter_->first : 0;
   if (user_phrase_code_length > 0 &&
       prefer_user_phrase(
           user_phrase_code_length, phrase_code_length,
@@ -495,13 +462,10 @@ iter_incremented:
     // 蓬萊：已經拉到前面的最近打過的詞跳過
     if ((candidate_index_ > 0 && recent_set_.count(entry.get())) ||
         set_aside(entry, user_phrase_code_length, true)) {
-      if (!uter.Next())
-        ++user_phrase_iter_;
+      NextUser();
       goto iter_incremented;
     }
-    candidate_source_ = kUserPhrase;
-    candidate_ = MakePhrase(entry, user_phrase_code_length, true);
-    return true;
+    return Take(kUserPhrase, MakePhrase(entry, user_phrase_code_length, true));
   } else if (phrase_code_length > 0) {
     DictEntryIterator& iter = phrase_iter_->second;
     if (iter.exhausted()) {
@@ -510,28 +474,18 @@ iter_incremented:
     }
     const auto& entry = iter.Peek();
     if (set_aside(entry, phrase_code_length, false)) {
-      if (!iter.Next())
-        ++phrase_iter_;
+      NextSys();
       goto iter_incremented;
     }
-    candidate_source_ = kSysPhrase;
-    candidate_ = MakePhrase(entry, phrase_code_length, false);
-    return true;
+    return Take(kSysPhrase, MakePhrase(entry, phrase_code_length, false));
   } else if (!sentences_.empty()) {
     // 蓬萊 4D：詞比整句該排的位置少，詞出完了就出整句
-    candidate_source_ = kSentence;
-    candidate_ = sentences_[0];
-    return true;
+    return Take(kSentence, sentences_[0]);
   } else if (!deferred_.empty()) {
     // 蓬萊：其他詞都出完了，出收著的長詞
-    const auto& d = deferred_.front();
-    candidate_source_ = kDeferred;
-    candidate_ = MakePhrase(d.entry, d.code_length, d.user);
-    return true;
+    return Take(kDeferred, MakePhrase(deferred_.front()));
   } else {
-    candidate_source_ = kUninitialized;
-    candidate_ = nullptr;
-    return false;
+    return Take(kUninitialized, nullptr);
   }
 }
 
@@ -605,9 +559,9 @@ void ScriptTranslation::PlaceShortSentence(bool has_user_head) {
   sentences_.resize(1);
   const auto& sentence = sentences_.front();
   an<DictEntry> head;
-  if (has_user_head && user_phrase_ && user_phrase_iter_ != user_phrase_->rend())
+  if (has_user_head && UserLeft())
     head = user_phrase_iter_->second.Peek();
-  if (!head && phrase_ && phrase_iter_ != phrase_->rend())
+  if (!head && SysLeft())
     head = phrase_iter_->second.Peek();
   if (!head || head->text == sentence->text()) {
     sentences_.clear();
@@ -637,13 +591,13 @@ bool ScriptTranslation::LearnedSuggestion(const DictEntry& entry) const {
 void ScriptTranslation::PlaceCorrectionHead(size_t consumed) {
   an<DictEntry> head;
   bool user_head = false;
-  if (user_phrase_ && user_phrase_iter_ != user_phrase_->rend() &&
-      user_phrase_iter_->first == consumed && !user_phrase_iter_->second.exhausted()) {
+  if (UserLeft() && user_phrase_iter_->first == consumed &&
+      !user_phrase_iter_->second.exhausted()) {
     head = user_phrase_iter_->second.Peek();
     user_head = true;
   }
-  if (phrase_ && phrase_iter_ != phrase_->rend() &&
-      phrase_iter_->first == consumed && !phrase_iter_->second.exhausted()) {
+  if (SysLeft() && phrase_iter_->first == consumed &&
+      !phrase_iter_->second.exhausted()) {
     auto p = phrase_iter_->second.Peek();
     // 學過的建議詞（學習紀錄）優先當 head，不跟詞典詞比權重
     const bool keep_user = user_head && LearnedSuggestion(*head) &&
@@ -655,8 +609,6 @@ void ScriptTranslation::PlaceCorrectionHead(size_t consumed) {
   }
   // 只處理容錯來的（照打的整段詞本來就排在前面）
   if (!head || !syllabifier_->IsCorrection(head->code, consumed))
-    return;
-  if (!head)
     return;
   const string context = translator_->GetPrecedingText(start_);
   double head_score = poet_->Evaluate(context, *head, true);
@@ -678,16 +630,12 @@ void ScriptTranslation::PlaceCorrectionHead(size_t consumed) {
     return;
   }
   // 沒贏：排第二（第一句整句後面），當建議
-  bool user = user_head;
-  held_.push_back({head, consumed, user});
+  held_.push_back({head, consumed, user_head});
   held_at_ = 1;
-  if (user) {
-    if (!user_phrase_iter_->second.Next())
-      ++user_phrase_iter_;
-  } else {
-    if (!phrase_iter_->second.Next())
-      ++phrase_iter_;
-  }
+  if (user_head)
+    NextUser();
+  else
+    NextSys();
 }
 
 bool ScriptTranslation::HeadDone() const {
@@ -696,9 +644,9 @@ bool ScriptTranslation::HeadDone() const {
     return false;
   const size_t full_code_length = end_of_input_ - start_;
   size_t next = 0;
-  if (user_phrase_ && user_phrase_iter_ != user_phrase_->rend())
+  if (UserLeft())
     next = (std::max)(next, user_phrase_iter_->first);
-  if (phrase_ && phrase_iter_ != phrase_->rend())
+  if (SysLeft())
     next = (std::max)(next, phrase_iter_->first);
   return next < full_code_length;
 }
@@ -713,7 +661,7 @@ an<Phrase> ScriptTranslation::MakePhrase(const an<DictEntry>& entry,
       start_, start_ + code_length, entry);
   phrase->set_quality(std::exp(entry->weight) + translator_->initial_quality() +
                       (entry->quality_len / (end_of_input_ - start_)));
-  if (corrector_ && corrector_->Scored())
+  if (scored_correction_)
     phrase->set_correction(syllabifier_->IsCorrection(entry->code, code_length));
   return phrase;
 }
@@ -728,8 +676,7 @@ an<Phrase> ScriptTranslation::PeekFirstCandidate() {
 }
 
 bool ScriptTranslation::PhrasesExhausted() const {
-  return (!phrase_ || phrase_iter_ == phrase_->rend()) &&
-         (!user_phrase_ || user_phrase_iter_ == user_phrase_->rend());
+  return !SysLeft() && !UserLeft();
 }
 
 bool ScriptTranslation::CheckEmpty() {

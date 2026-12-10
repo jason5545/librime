@@ -1,0 +1,17 @@
+{
+	"InstallScripts" : 
+	[
+		"/Users/jianruicheng/GitHub/librime/build-slim/cmake_install.cmake",
+		"/Users/jianruicheng/GitHub/librime/build-slim/plugins/cmake_install.cmake",
+		"/Users/jianruicheng/GitHub/librime/build-slim/plugins/lua/cmake_install.cmake",
+		"/Users/jianruicheng/GitHub/librime/build-slim/plugins/octagram/cmake_install.cmake",
+		"/Users/jianruicheng/GitHub/librime/build-slim/plugins/octagram/tools/cmake_install.cmake",
+		"/Users/jianruicheng/GitHub/librime/build-slim/plugins/penglai/cmake_install.cmake",
+		"/Users/jianruicheng/GitHub/librime/build-slim/plugins/predict/cmake_install.cmake",
+		"/Users/jianruicheng/GitHub/librime/build-slim/plugins/predict/tools/cmake_install.cmake",
+		"/Users/jianruicheng/GitHub/librime/build-slim/src/cmake_install.cmake",
+		"/Users/jianruicheng/GitHub/librime/build-slim/tools/cmake_install.cmake",
+		"/Users/jianruicheng/GitHub/librime/build-slim/test/cmake_install.cmake"
+	],
+	"Parallel" : false
+}
